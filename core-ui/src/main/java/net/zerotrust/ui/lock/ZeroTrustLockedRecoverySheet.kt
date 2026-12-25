@@ -127,20 +127,20 @@ internal fun ZeroTrustLockedRecoverySheet(
         }
     }
 
-    val awaitingNfc = mode == LockedRecoveryMode.NFC_SHAMIR &&
-        nfcAppScope != null &&
-        !isBusy &&
-        !shamirNeedsPassphrase &&
-        recoveredShamirKey == null &&
-        NfcTagHelper.isNfcEnabled(context)
+    val activeNfcScope = nfcAppScope?.takeIf {
+        mode == LockedRecoveryMode.NFC_SHAMIR &&
+            !isBusy &&
+            !shamirNeedsPassphrase &&
+            recoveredShamirKey == null &&
+            NfcTagHelper.isNfcEnabled(context)
+    }
 
-    DisposableEffect(awaitingNfc, activity, nfcAppScope) {
-        val scopeArg = nfcAppScope
-        if (awaitingNfc && scopeArg != null) {
+    DisposableEffect(activeNfcScope, activity) {
+        if (activeNfcScope != null) {
             NfcTagHelper.enableReaderMode(activity) { tag ->
                 dispatchLockedShamirTag(
                     tag = tag,
-                    expectedScope = scopeArg,
+                    expectedScope = activeNfcScope,
                     handlingTag = handlingTag,
                     scope = scope,
                     collectedShares = collectedShares,
