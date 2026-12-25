@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Shield backdrop highlight -->
+    <path
+        android:fillColor="#24384D"
+        android:pathData="M54,18 L82,28 V52 C82,70 69,84 54,90 C39,84 26,70 26,52 V28 Z" />
+    <!-- Note card -->
+    <path
+        android:fillColor="#FBBC04"
+        android:pathData="M38,34 H64 L72,42 V72 C72,74.2 70.2,76 68,76 H38 C35.8,76 34,74.2 34,72 V38 C34,35.8 35.8,34 38,34 Z" />
+    <!-- Folded corner -->
+    <path
+        android:fillColor="#E09F00"
+        android:pathData="M64,34 V42 H72 Z" />
+    <!-- Note lines -->
+    <path
+        android:fillColor="#16212E"
+        android:pathData="M41,47 H65 V50 H41 Z M41,55 H65 V58 H41 Z M41,63 H56 V66 H41 Z" />
+    <!-- Security lock badge -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M66,61 C63.8,61 62,62.8 62,65 V67 H60 V77 H72 V67 H70 V65 C70,62.8 68.2,61 66,61 Z M64.5,67 V65 C64.5,64.2 65.2,63.5 66,63.5 C66.8,63.5 67.5,64.2 67.5,65 V67 H64.5 Z" />
+</vector>

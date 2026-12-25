@@ -1,0 +1,50 @@
+# ZeroTrustSuite v3.0.1
+
+ZeroTrustSuite 是一套基于零知识端到端加密（E2EE）架构的双应用 Android 安全套件与可验证盲存储同步中继，由本地加密验证器（`:authenticator`）与端到端加密安全记事本（`:secure-notes`）组成。
+
+## 模块架构（五模块高内聚）
+
+| 模块 / 服务 | 职责定位 | 规模与测试 |
+| --- | --- | --- |
+| `:core-crypto` | 硬件 Keystore V2 (`*_v2` 别名 + 领域隔离 AAD)、`SecureBytes` / `WipeableByteArrayOutputStream` 内存擦除、`AeadCipher` (AES-256-GCM)、Argon2id、PIN 持久化退避、`AuthBoundKeyManager` 强生物识别硬件密钥、NFC 标签读写与 NTAG21x 可逆写保护、`WindowHardener` 防截屏工具 | 36 `.kt`，36 项单测 |
+| `:core-sync` | `ZeroTrustEnvelopeV3` 统一认证信封、`RollbackStateStore` 防回滚序列与前驱密文哈希链、`LegacyEnvelopeDecoder` 外层不可信元数据隔离、`RelayApiClient` 可配置 SPKI 固定客户端与 V1/V2 版本化云同步协议 | 14 `.kt`，19 项单测 |
+| `:core-ui` | 统一 Material 3 主题系统（`ZeroTrustTheme`）、`ZeroTrustLockScreen` 与加密恢复弹窗、`BiometricReAuthGate`、通用 `SecurityCenterScreen` / `SyncBackupCenterScreen` / `CloudVersionPickerScreen` 及 NFC 共享交互组件 | 35 `.kt`，8 项单测 |
+| `:authenticator` | 方案 A 极简单页 TOTP/HOTP 令牌库：搜索、防窥遮罩、三项极简添加面板（扫码/相册/手动）、单点复制、长按操作、Google Authenticator 迁移导入导出、`.ztbak` 与 NFC 防篡改离线备份 | 50 `.kt`，49 项单测 |
+| `:secure-notes` | Keep 风格端到端加密记事本：单篇加密分享、标签权限与隐私侧信道隔离、生物识别/PIN 双锁、`.ztbak` / `.ztnote` 导出导入、操作前加密快照恢复与盲中继多版本同步 | 50 `.kt`，38 项单测 |
+| `server/tokyo_sync_relay.py` | 零知识盲存储中继服务端 v4.1：按 Vault-Id 物理分桶、V2 版本化环状裁剪与预认证限流隔离、HTTP/1.1 Keep-Alive 请求边界复位与服务端防滥用硬化 | Python 单文件 + 17 项集成单测 |
+
+## 安全特性概览
+
+- **端到端加密与防回滚**：同步负载封装于 `ZeroTrustEnvelopeV3`，外层元数据与密文哈希绑定进入 AES-256-GCM AAD，配合 `RollbackStateStore` 检测回滚降级。
+- **Android Keystore V2 硬化**：升级 `*_v2` 硬件密钥别名、开启 `setUnlockedDeviceRequired(true)`（API 28+）、独立用途域 AAD、原子写盘及 `.migrated_to_v2` 迁移防呆；正式版清单设置 `android:fullBackupContent="false"`。
+- **可选强生物识别硬件密钥绑定**：通过 `AuthBoundKeyManager`（`CryptoObject`）绑定强生物识别会话密钥，强制开启启动锁，并提供同步密钥与加密备份恢复通路。
+- **传输层与防窥防护**：支持通过 `local.properties` 或环境变量为默认中继域名注入 CA SPKI 证书固定（构建期动态生成 `network_security_config.xml`，正式版严禁明文 HTTP，切换自定义中继 URL 时自动回退系统信任库）；敏感页面、二维码导出、NFC 与冲突解密视图统一调用 `HardenSensitiveWindow()` 启用 `FLAG_SECURE`。
+
+## 本地配置注入（中继域名与 SPKI 证书固定）
+
+仓库默认使用占位域名 `relay.example.com` 且不包含私人基础设施信息。请参考根目录 [`local.properties.example`](local.properties.example) 在本地 `local.properties`（已被 `.gitignore` 忽略）中配置自己的中继节点：
+
+```properties
+zt.relay.host=relay.your-domain.example
+zt.relay.pinExpiration=2030-01-01
+zt.relay.spkiPins=<PRIMARY_CA_SPKI_SHA256_BASE64>,<BACKUP_ROOT_SPKI_SHA256_BASE64>
+```
+
+也支持通过环境变量 `ZT_RELAY_HOST`、`ZT_RELAY_SPKI_PINS`、`ZT_RELAY_PIN_EXPIRATION` 或 Gradle `-P` 参数覆盖。
+
+## 构建与测试
+
+```powershell
+# 运行全部 5 个 Android 模块单元测试 + R8 Release 打包
+.\gradlew.bat clean testDebugUnitTest assembleRelease --console=plain
+
+# 运行盲存储中继服务端测试（17 项）
+python -m unittest discover -s server -v
+```
+
+> 说明：正式版签名通过环境变量 `ZT_KEYSTORE_PATH`、`ZT_KEYSTORE_PASSWORD`、`ZT_KEY_ALIAS`、`ZT_KEY_PASSWORD` 注入；未设置时 Release 任务会回退至调试签名配置并打印 `[SECURITY WARNING]`。连接真机后可执行以下命令原地覆盖安装：
+
+```powershell
+adb install -r authenticator/build/outputs/apk/release/authenticator-release.apk
+adb install -r secure-notes/build/outputs/apk/release/secure-notes-release.apk
+```

@@ -1,0 +1,394 @@
+package net.zerotrust.authenticator.sync
+
+import android.content.Context
+import android.os.Build
+import net.zerotrust.authenticator.AccountStorage
+import net.zerotrust.authenticator.BackupKeyManager
+import net.zerotrust.authenticator.CloudSyncManager
+import net.zerotrust.authenticator.EncryptedBackupManager
+import net.zerotrust.authenticator.TotpAccount
+import net.zerotrust.crypto.SyncKeyUnavailableException
+import net.zerotrust.sync.RelayApiClient
+import net.zerotrust.sync.RollbackStateStore
+import net.zerotrust.sync.VersionedBlindRelaySync
+import java.util.Arrays
+
+/**
+ * 身份验证器统一同步与合并协调器：
+ * 让云端版本同步、本地 `.ztbak` 导入、NFC 紧凑金库导入全部共用统一的
+ * `PreOpSnapshotStore` 操作前快照备份 + `PullMergePlanner` 冲突对比合并管线，并支持一键撤销。
+ */
+class AuthSyncCoordinator(
+    private val context: Context,
+    private val storage: AccountStorage
+) {
+    private val appContext = context.applicationContext
+    private val keyManager = BackupKeyManager(appContext)
+    private val rollbackStore: RollbackStateStore = CloudSyncManager.createRollbackStore(appContext)
+    private val versionedSync: VersionedBlindRelaySync<EncryptedBackupManager.UnpackedBackup> =
+        CloudSyncManager.createVersionedSync(rollbackStore)
+
+    data class PendingMergeSession(
+        val sourceLabel: String,
+        val crossConflicts: List<PullMergePlanner.CrossVersionConflict>,
+        val autoResolvedCandidates: List<TotpAccount>,
+        val remoteTombstones: Set<String> = emptySet(),
+        val pushMergedToCloudAfterApply: Boolean = false
+    )
+
+    sealed interface SyncActionOutcome {
+        data class Completed(
+            val message: String,
+            val accounts: List<TotpAccount>
+        ) : SyncActionOutcome
+
+        data class RequiresConflictResolution(
+            val session: PendingMergeSession,
+            val noticeMessage: String? = null
+        ) : SyncActionOutcome
+
+        data class Failure(val message: String) : SyncActionOutcome
+    }
+
+    fun getServerUrl(): String = CloudSyncManager.getServerUrl(appContext)
+
+    fun saveServerUrl(newUrl: String): Result<String> = CloudSyncManager.setServerUrl(appContext, newUrl)
+
+    fun resetDefaultServerUrl(): String = CloudSyncManager.resetServerUrl(appContext)
+
+    fun getSyncKeyStore() = keyManager.syncKeyStore
+
+    fun getHighWaterSeq(): Long {
+        val keyChars = try {
+            keyManager.getFixedKeyChars()
+        } catch (_: SyncKeyUnavailableException) {
+            return 0L
+        }
+        return try {
+            CloudSyncManager.readHighWaterSeq(rollbackStore, keyChars)
+        } finally {
+            Arrays.fill(keyChars, '\u0000')
+        }
+    }
+
+    suspend fun recoverLockedWithZtbak(rawJsonOrArmored: String, backupKeyChars: CharArray): Result<List<TotpAccount>> =
+        AuthLockedRecoveryExecutor.recoverWithZtbak(storage, rawJsonOrArmored, backupKeyChars)
+
+    suspend fun recoverLockedFromCloudWithKey(syncKeyChars: CharArray): Result<List<TotpAccount>> =
+        AuthLockedRecoveryExecutor.recoverFromCloudWithKey(
+            storage = storage,
+            keyManager = keyManager,
+            versionedSync = versionedSync,
+            serverUrl = getServerUrl(),
+            syncKeyChars = syncKeyChars
+        )
+
+    suspend fun fetchVersionList(limit: Int = 20): VersionedBlindRelaySync.VersionListResult {
+        if (storage.isLocked()) {
+            return VersionedBlindRelaySync.VersionListResult.Failure("金库已锁定，禁止访问云端列表")
+        }
+        val keyChars = try {
+            keyManager.getFixedKeyChars()
+        } catch (e: SyncKeyUnavailableException) {
+            return VersionedBlindRelaySync.VersionListResult.Failure(e.message ?: "同步密钥暂不可用")
+        }
+        val admissionChars = storage.securityPrefs.getRelayAdmissionKeyChars()
+        return try {
+            versionedSync.listRecentVersions(
+                serverBaseUrl = getServerUrl(),
+                syncKeyChars = keyChars,
+                limit = limit,
+                relayAdmissionKey = admissionChars
+            )
+        } finally {
+            Arrays.fill(keyChars, '\u0000')
+            admissionChars?.let { Arrays.fill(it, '\u0000') }
+        }
+    }
+
+    suspend fun pushCurrentSnapshot(): Result<VersionedBlindRelaySync.VersionPushResult.Success> {
+        if (storage.isLocked()) {
+            return Result.failure(SecurityException("金库处于锁定状态，禁止上传快照"))
+        }
+        val keyChars = try {
+            keyManager.getFixedKeyChars()
+        } catch (e: SyncKeyUnavailableException) {
+            return Result.failure(e)
+        }
+        val admissionChars = storage.securityPrefs.getRelayAdmissionKeyChars()
+        return try {
+            val latestAccounts = storage.loadAccounts()
+            val tombstones = storage.securityPrefs.getDeletedTombstones()
+            val plainBytes = EncryptedBackupManager.serializeInnerSnapshot(latestAccounts, tombstones)
+            try {
+                when (
+                    val res = versionedSync.pushNewVersion(
+                        serverBaseUrl = getServerUrl(),
+                        plainJsonBytes = plainBytes,
+                        syncKeyChars = keyChars,
+                        deviceId = "${Build.MANUFACTURER}-${Build.MODEL}".take(48),
+                        relayAdmissionKey = admissionChars
+                    )
+                ) {
+                    is VersionedBlindRelaySync.VersionPushResult.Success -> {
+                        storage.securityPrefs.setLastCloudSyncMs(res.serverTime)
+                        Result.success(res)
+                    }
+                    is VersionedBlindRelaySync.VersionPushResult.Failure -> {
+                        Result.failure(IllegalStateException(res.error))
+                    }
+                }
+            } finally {
+                Arrays.fill(plainBytes, 0.toByte())
+            }
+        } finally {
+            Arrays.fill(keyChars, '\u0000')
+            admissionChars?.let { Arrays.fill(it, '\u0000') }
+        }
+    }
+
+    suspend fun syncNow(): SyncActionOutcome {
+        return when (val listResult = fetchVersionList(limit = 1)) {
+            is VersionedBlindRelaySync.VersionListResult.Failure -> {
+                SyncActionOutcome.Failure(listResult.error)
+            }
+            is VersionedBlindRelaySync.VersionListResult.Success -> {
+                if (listResult.versions.isEmpty()) {
+                    pushCurrentSnapshot().fold(
+                        onSuccess = { pushed ->
+                            val current = storage.loadAccounts()
+                            SyncActionOutcome.Completed(
+                                message = "已首次加密上传至云端（版本 #${pushed.seq}）",
+                                accounts = current
+                            )
+                        },
+                        onFailure = { err ->
+                            SyncActionOutcome.Failure(err.message ?: "首次云端同步失败")
+                        }
+                    )
+                } else {
+                    pullVersionsAndPlan(
+                        selectedVersions = listOf(listResult.versions.first()),
+                        allowHistoricalRestore = false,
+                        pushAfterAutoMerge = true,
+                        sourceLabel = "云端最新快照"
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun pullVersionsAndPlan(
+        selectedVersions: List<RelayApiClient.RemoteVersionMeta>,
+        allowHistoricalRestore: Boolean,
+        pushAfterAutoMerge: Boolean = false,
+        sourceLabel: String = "云端历史版本",
+        onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
+    ): SyncActionOutcome {
+        if (storage.isLocked()) {
+            return SyncActionOutcome.Failure("金库处于锁定状态，禁止拉取与合并")
+        }
+        if (selectedVersions.isEmpty()) {
+            return SyncActionOutcome.Failure("未选择任何云端版本")
+        }
+        val keyChars = try {
+            keyManager.getFixedKeyChars()
+        } catch (e: SyncKeyUnavailableException) {
+            return SyncActionOutcome.Failure(e.message ?: "同步密钥暂不可用")
+        }
+        val admissionChars = storage.securityPrefs.getRelayAdmissionKeyChars()
+        val snapshots = mutableListOf<PullMergePlanner.VersionAccountsSnapshot>()
+        val remoteTombstones = mutableSetOf<String>()
+
+        val pullOutcome = try {
+            versionedSync.pullLatestOrHistoricalVersions(
+                serverBaseUrl = getServerUrl(),
+                syncKeyChars = keyChars,
+                selectedVersions = selectedVersions,
+                allowHistoricalRestore = allowHistoricalRestore,
+                updateWatermark = true,
+                relayAdmissionKey = admissionChars,
+                onProgress = onProgress
+            ) { decrypted ->
+                val ts = if (decrypted.clientTime > 0L) decrypted.clientTime else decrypted.serverTime
+                snapshots.add(
+                    PullMergePlanner.VersionAccountsSnapshot(
+                        versionId = decrypted.versionId,
+                        versionTimestamp = ts,
+                        accounts = decrypted.snapshot.accounts
+                    )
+                )
+                remoteTombstones.addAll(decrypted.snapshot.deletedTombstones)
+                remoteTombstones.addAll(decrypted.legacyOuterTombstones)
+            }
+        } finally {
+            Arrays.fill(keyChars, '\u0000')
+            admissionChars?.let { Arrays.fill(it, '\u0000') }
+        }
+
+        if (pullOutcome.blockedVersions.isNotEmpty()) {
+            return SyncActionOutcome.Failure(pullOutcome.blockedVersions.first().second)
+        }
+        if (snapshots.isEmpty()) {
+            val err = pullOutcome.failedVersions.firstOrNull()?.second ?: "未能解密任何云端快照"
+            return SyncActionOutcome.Failure(err)
+        }
+
+        val notice = if (pullOutcome.failedVersions.isNotEmpty()) {
+            "有 ${pullOutcome.failedVersions.size} 个版本解密失败已跳过，已继续解析其余 ${snapshots.size} 个版本"
+        } else null
+
+        val crossPlan = PullMergePlanner.planCrossVersion(snapshots)
+        if (crossPlan.conflicts.isNotEmpty()) {
+            return SyncActionOutcome.RequiresConflictResolution(
+                session = PendingMergeSession(
+                    sourceLabel = sourceLabel,
+                    crossConflicts = crossPlan.conflicts,
+                    autoResolvedCandidates = crossPlan.autoResolved,
+                    remoteTombstones = remoteTombstones,
+                    pushMergedToCloudAfterApply = pushAfterAutoMerge
+                ),
+                noticeMessage = notice
+            )
+        }
+
+        return planLocalAndFinishOrPrompt(
+            candidates = crossPlan.autoResolved,
+            remoteTombstones = remoteTombstones,
+            sourceLabel = sourceLabel,
+            pushAfterAutoMerge = pushAfterAutoMerge,
+            noticeMessage = notice
+        )
+    }
+
+    suspend fun importZtbakText(rawJsonOrArmored: String): SyncActionOutcome {
+        if (storage.isLocked()) {
+            return SyncActionOutcome.Failure("金库处于锁定状态，请通过锁屏恢复入口导入备份")
+        }
+        val keyChars = try {
+            keyManager.getFixedKeyChars()
+        } catch (e: SyncKeyUnavailableException) {
+            return SyncActionOutcome.Failure(e.message ?: "同步密钥暂不可用")
+        }
+        val unpacked = try {
+            EncryptedBackupManager.decryptFromJson(rawJsonOrArmored, keyChars)
+        } catch (e: Exception) {
+            return SyncActionOutcome.Failure("解密失败: ${e.message ?: "备份文件与当前同步密钥不匹配"}")
+        } finally {
+            Arrays.fill(keyChars, '\u0000')
+        }
+        return planLocalAndFinishOrPrompt(
+            candidates = unpacked.accounts,
+            remoteTombstones = unpacked.deletedTombstones,
+            sourceLabel = "本地 .ztbak 备份",
+            pushAfterAutoMerge = false
+        )
+    }
+
+    suspend fun importNfcCompactAccounts(incomingAccounts: List<TotpAccount>): SyncActionOutcome {
+        if (storage.isLocked()) {
+            return SyncActionOutcome.Failure("金库处于锁定状态，禁止写入账号")
+        }
+        if (incomingAccounts.isEmpty()) {
+            return SyncActionOutcome.Failure("NFC 卡片中不包含有效 2FA 账号")
+        }
+        return planLocalAndFinishOrPrompt(
+            candidates = incomingAccounts,
+            remoteTombstones = emptySet(),
+            sourceLabel = "NFC 离线紧凑备份",
+            pushAfterAutoMerge = false
+        )
+    }
+
+    suspend fun applyResolvedMerge(
+        session: PendingMergeSession,
+        toAdd: List<TotpAccount>,
+        toUpdate: List<TotpAccount>,
+        toRestore: List<TotpAccount>
+    ): SyncActionOutcome {
+        if (storage.isLocked()) {
+            return SyncActionOutcome.Failure("金库处于锁定状态，拒绝合并写盘")
+        }
+        if (session.remoteTombstones.isNotEmpty()) {
+            storage.securityPrefs.mergeDeletedTombstones(session.remoteTombstones)
+        }
+        val mergeRes = storage.applyResolvedMerge(toAdd, toUpdate, toRestore)
+        val refreshed = storage.loadAccounts()
+        val syncNote = if (session.pushMergedToCloudAfterApply) {
+            pushCurrentSnapshot().fold(
+                onSuccess = { pushed -> "，已回写云端版本 #${pushed.seq}" },
+                onFailure = { err -> "（本地已更新，但云端回写失败: ${err.message}）" }
+            )
+        } else {
+            storage.securityPrefs.setLastCloudSyncMs(System.currentTimeMillis())
+            ""
+        }
+        return SyncActionOutcome.Completed(
+            message = "${session.sourceLabel}合并完成：新增 ${mergeRes.addedCount}，更新 ${mergeRes.updatedCount}，恢复 ${mergeRes.restoredCount}$syncNote",
+            accounts = refreshed
+        )
+    }
+
+    suspend fun undoLastMerge(): Result<List<TotpAccount>> {
+        return storage.restorePreOpSnapshot().map {
+            storage.loadAccounts()
+        }
+    }
+
+    private suspend fun planLocalAndFinishOrPrompt(
+        candidates: List<TotpAccount>,
+        remoteTombstones: Set<String>,
+        sourceLabel: String,
+        pushAfterAutoMerge: Boolean,
+        noticeMessage: String? = null
+    ): SyncActionOutcome {
+        val localAccounts = storage.loadAccounts()
+        val mergedTombstones = if (remoteTombstones.isNotEmpty()) {
+            storage.securityPrefs.mergeDeletedTombstones(remoteTombstones)
+        } else {
+            storage.securityPrefs.getDeletedTombstones()
+        }
+        val localPlan = PullMergePlanner.planAgainstLocal(
+            cloudCandidates = candidates,
+            localAccounts = localAccounts,
+            localTombstones = mergedTombstones
+        )
+        if (localPlan.localConflicts.isNotEmpty() || localPlan.previouslyDeleted.isNotEmpty()) {
+            return SyncActionOutcome.RequiresConflictResolution(
+                session = PendingMergeSession(
+                    sourceLabel = sourceLabel,
+                    crossConflicts = emptyList(),
+                    autoResolvedCandidates = candidates,
+                    remoteTombstones = remoteTombstones,
+                    pushMergedToCloudAfterApply = pushAfterAutoMerge
+                ),
+                noticeMessage = noticeMessage
+            )
+        }
+
+        val mergeRes = if (localPlan.toAdd.isNotEmpty()) {
+            storage.applyResolvedMerge(localPlan.toAdd, emptyList(), emptyList())
+        } else {
+            AccountStorage.ResolvedMergeResult(0, 0, 0)
+        }
+        val refreshed = storage.loadAccounts()
+
+        val hasLocalExclusive = refreshed.any { local ->
+            candidates.none { PullMergePlanner.AccountIdentityKey.fromAccount(it) == PullMergePlanner.AccountIdentityKey.fromAccount(local) }
+        }
+        val pushedNote = if (pushAfterAutoMerge && (hasLocalExclusive || remoteTombstones.size != mergedTombstones.size)) {
+            pushCurrentSnapshot().fold(
+                onSuccess = { pushed -> "，并同步新版本 #${pushed.seq}" },
+                onFailure = { err -> "（云端回写失败: ${err.message}）" }
+            )
+        } else {
+            storage.securityPrefs.setLastCloudSyncMs(System.currentTimeMillis())
+            ""
+        }
+
+        return SyncActionOutcome.Completed(
+            message = "${sourceLabel}合并完成：新增 ${mergeRes.addedCount}，跳过 ${localPlan.skippedIdentical.size} 个相同账号$pushedNote",
+            accounts = refreshed
+        )
+    }
+}

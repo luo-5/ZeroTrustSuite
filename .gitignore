@@ -1,0 +1,60 @@
+# Gradle & Kotlin build caches
+.gradle/
+build/
+**/build/
+.kotlin/
+*.hprof
+
+# Android Studio & IntelliJ IDEA
+.idea/
+*.iml
+.cxx/
+captures/
+
+# Secrets, Keystores, and Credentials (CRITICAL)
+local.properties
+*.jks
+*.keystore
+*.p12
+*.key
+*.pem
+*.p8
+*.pk8
+*.ztbak
+*.ztnote
+
+# Generated APKs, Bundles, and Archives
+apks/
+*.apk
+*.aab
+*.ap_
+
+# Python & Tokyo Sync Server
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.env
+venv/
+env/
+server/vaults/
+server/vaults_backup/
+
+# Scratch & Temporary Testing
+scratch/
+REFACTOR_PROGRESS.md
+
+# Tokyo Relay Backups (CRITICAL - NEVER COMMIT)
+.relay_backups/
+*.tar.gz
+
+# Stray build / screenshot artifacts
+/classes.jar
+/authenticator_*.png
+/notes_screen.png
+
+# OS specific
+.DS_Store
+Thumbs.db
+Desktop.ini
+

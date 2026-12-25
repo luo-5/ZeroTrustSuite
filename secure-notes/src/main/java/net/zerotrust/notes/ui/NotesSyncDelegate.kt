@@ -1,0 +1,283 @@
+package net.zerotrust.notes.ui
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import net.zerotrust.notes.NotesVaultRepository
+import net.zerotrust.notes.sync.DeletedNotesRecoverySession
+import net.zerotrust.notes.sync.NotesImportOutcome
+import net.zerotrust.notes.sync.NotesSyncActionOutcome
+import net.zerotrust.notes.sync.NotesSyncCoordinator
+import net.zerotrust.sync.RelayApiClient
+import net.zerotrust.sync.VersionedBlindRelaySync
+import java.util.Arrays
+
+internal class NotesSyncDelegate(
+    private val scope: CoroutineScope,
+    private val repo: NotesVaultRepository,
+    private val syncCoordinator: NotesSyncCoordinator,
+    private val uiState: MutableStateFlow<NotesUiState>,
+    private val sessionGuard: NotesSessionGuard
+) {
+    fun withSnapshotMeta(state: NotesUiState): NotesUiState = state.copy(
+        canUndoLastSync = repo.hasPreOpSnapshot(),
+        preOpSnapshotTimestampMs = repo.getPreOpSnapshotTimestamp(),
+        highWaterSeq = syncCoordinator.getHighWaterSeq(),
+        lastSyncTimeMs = repo.preferences.getLastCloudSyncMs(),
+        serverUrl = syncCoordinator.getServerUrl(),
+        hasRelayAdmissionKey = repo.preferences.hasRelayAdmissionKey()
+    )
+
+    fun syncNow() {
+        if (uiState.value.isSyncing || repo.isLocked()) return
+        val gen = sessionGuard.current()
+        scope.launch {
+            uiState.update { it.withSyncBusy(true, "正在与零知识盲中继同步...") }
+            val outcome = syncCoordinator.syncNow()
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            handleSyncOutcome(outcome)
+        }
+    }
+
+    fun refreshRemoteVersions() {
+        if (repo.isLocked()) return
+        val gen = sessionGuard.current()
+        scope.launch {
+            uiState.update { it.withSyncBusy(true, "正在拉取云端版本列表...") }
+            val res = syncCoordinator.fetchVersionList(limit = 20)
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            when (res) {
+                is VersionedBlindRelaySync.VersionListResult.Success -> {
+                    uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            syncStatusMessage = null,
+                            isSyncError = false,
+                            remoteVersions = res.versions,
+                            totalVersionsOnServer = res.totalVersions,
+                            maxVersionsLimit = res.maxVersions
+                        )
+                    }
+                }
+                is VersionedBlindRelaySync.VersionListResult.Failure -> {
+                    uiState.update { it.withSyncBusy(false, res.error, isError = true) }
+                }
+            }
+        }
+    }
+
+    fun pullSelectedVersions(
+        selected: List<RelayApiClient.RemoteVersionMeta>,
+        allowHistoricalRestore: Boolean
+    ) {
+        if (uiState.value.isSyncing || repo.isLocked()) return
+        val gen = sessionGuard.current()
+        scope.launch {
+            uiState.update { it.withSyncBusy(true, "正在下载并串行解密所选版本...") }
+            val outcome = syncCoordinator.pullVersionsAndPlan(
+                selectedVersions = selected,
+                allowHistoricalRestore = allowHistoricalRestore,
+                pushAfterAutoMerge = false,
+                sourceLabel = "云端历史版本",
+                onProgress = { cur, total, versionId ->
+                    if (sessionGuard.isActive(gen, repo::isLocked)) {
+                        uiState.update { it.withSyncBusy(true, "正在解密版本 [$cur / $total]: $versionId") }
+                    }
+                }
+            )
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            handleSyncOutcome(outcome, returnToBoardOnComplete = true)
+        }
+    }
+
+    fun applyDeletedNotesRecovery(
+        session: DeletedNotesRecoverySession,
+        restoreNoteIds: Set<String>
+    ) {
+        if (repo.isLocked()) return
+        val gen = sessionGuard.current()
+        scope.launch {
+            uiState.update { it.withSyncBusy(true, "正在恢复并合并所选记录...") }
+            val outcome = syncCoordinator.applyDeletedNotesRecovery(session, restoreNoteIds)
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            handleSyncOutcome(outcome, returnToBoardOnComplete = true)
+        }
+    }
+
+    fun importEncryptedText(rawText: String) {
+        if (uiState.value.isSyncing || repo.isLocked()) return
+        val gen = sessionGuard.current()
+        scope.launch {
+            uiState.update { it.withSyncBusy(true, "正在校验并尝试本机密钥解密...") }
+            val outcome = syncCoordinator.tryImportBackupOrNoteText(rawText, explicitPassphrase = null)
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            handleImportOutcome(outcome)
+        }
+    }
+
+    fun submitImportPassphrase(rawEnvelopeText: String, passphraseChars: CharArray) {
+        val passClone = passphraseChars.clone()
+        Arrays.fill(passphraseChars, '\u0000')
+        if (repo.isLocked()) {
+            Arrays.fill(passClone, '\u0000')
+            return
+        }
+        val gen = sessionGuard.current()
+        scope.launch {
+            uiState.update {
+                val sheet = it.activeSheet as? NotesSheet.ImportPassphrase
+                if (sheet != null) it.copy(activeSheet = sheet.copy(isBusy = true, errorMessage = null))
+                else it
+            }
+            val outcome = try {
+                syncCoordinator.tryImportBackupOrNoteText(rawEnvelopeText, explicitPassphrase = passClone)
+            } finally {
+                Arrays.fill(passClone, '\u0000')
+            }
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            handleImportOutcome(outcome)
+        }
+    }
+
+    fun undoLastSync() {
+        if (repo.isLocked()) return
+        val gen = sessionGuard.current()
+        scope.launch {
+            uiState.update { it.withSyncBusy(true, "正在从前置快照回滚...") }
+            val res = syncCoordinator.undoLastMerge()
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            res.fold(
+                onSuccess = { restored ->
+                    uiState.update {
+                        withSnapshotMeta(
+                            it.copy(
+                                notes = restored,
+                                isSyncing = false,
+                                syncStatusMessage = "已成功回滚至操作前快照",
+                                isSyncError = false,
+                                snackbarMessage = "已回滚上次同步/合并"
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    uiState.update { it.withSyncBusy(false, "回滚失败: ${err.message}", isError = true) }
+                }
+            )
+        }
+    }
+
+    fun saveServerUrl(url: String): Result<String> {
+        val res = syncCoordinator.saveServerUrl(url)
+        res.onSuccess { saved -> uiState.update { it.copy(serverUrl = saved) } }
+        return res
+    }
+
+    fun resetDefaultServerUrl(): String {
+        val def = syncCoordinator.resetDefaultServerUrl()
+        uiState.update { it.copy(serverUrl = def) }
+        return def
+    }
+
+    fun saveRelayAdmissionKey(chars: CharArray?) {
+        repo.preferences.saveRelayAdmissionKey(chars)
+        uiState.update { it.copy(hasRelayAdmissionKey = repo.preferences.hasRelayAdmissionKey()) }
+    }
+
+    fun notifySyncKeyChanged() {
+        uiState.update { withSnapshotMeta(it) }
+    }
+
+    private fun handleSyncOutcome(
+        outcome: NotesSyncActionOutcome,
+        returnToBoardOnComplete: Boolean = false
+    ) {
+        when (outcome) {
+            is NotesSyncActionOutcome.Completed -> {
+                uiState.update {
+                    val targetRoute = if (returnToBoardOnComplete && it.route == NotesRoute.VersionPicker) {
+                        NotesRoute.Board
+                    } else {
+                        it.route
+                    }
+                    withSnapshotMeta(
+                        it.copy(
+                            notes = outcome.notes,
+                            isSyncing = false,
+                            syncStatusMessage = outcome.message,
+                            isSyncError = false,
+                            activeSheet = NotesSheet.None,
+                            route = targetRoute,
+                            snackbarMessage = outcome.message
+                        )
+                    )
+                }
+            }
+            is NotesSyncActionOutcome.RequiresDeletedNotesRecovery -> {
+                uiState.update {
+                    withSnapshotMeta(
+                        it.copy(
+                            isSyncing = false,
+                            syncStatusMessage = outcome.noticeMessage,
+                            isSyncError = false,
+                            activeSheet = NotesSheet.DeletedNotesRecovery(outcome.session)
+                        )
+                    )
+                }
+            }
+            is NotesSyncActionOutcome.Failure -> {
+                uiState.update {
+                    it.withSyncBusy(false, outcome.message, isError = true)
+                        .copy(snackbarMessage = outcome.message)
+                }
+            }
+        }
+    }
+
+    private fun handleImportOutcome(outcome: NotesImportOutcome) {
+        when (outcome) {
+            is NotesImportOutcome.Completed -> {
+                uiState.update {
+                    withSnapshotMeta(
+                        it.copy(
+                            notes = outcome.notes,
+                            isSyncing = false,
+                            syncStatusMessage = outcome.message,
+                            isSyncError = false,
+                            activeSheet = NotesSheet.None,
+                            snackbarMessage = outcome.message
+                        )
+                    )
+                }
+            }
+            is NotesImportOutcome.PassphraseRequired -> {
+                uiState.update {
+                    it.withSyncBusy(false, null, isError = false).copy(
+                        activeSheet = NotesSheet.ImportPassphrase(
+                            rawEnvelopeText = outcome.rawEnvelopeText,
+                            isBusy = false,
+                            errorMessage = null
+                        )
+                    )
+                }
+            }
+            is NotesImportOutcome.WrongPassphrase -> {
+                uiState.update {
+                    val sheet = it.activeSheet as? NotesSheet.ImportPassphrase
+                    it.withSyncBusy(false, outcome.errorMessage, isError = true).copy(
+                        activeSheet = sheet?.copy(isBusy = false, errorMessage = outcome.errorMessage)
+                            ?: NotesSheet.None,
+                        snackbarMessage = outcome.errorMessage
+                    )
+                }
+            }
+            is NotesImportOutcome.Failure -> {
+                uiState.update {
+                    it.withSyncBusy(false, outcome.errorMessage, isError = true)
+                        .copy(activeSheet = NotesSheet.None, snackbarMessage = outcome.errorMessage)
+                }
+            }
+        }
+    }
+}

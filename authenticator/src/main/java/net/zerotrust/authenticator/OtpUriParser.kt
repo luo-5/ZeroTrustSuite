@@ -1,0 +1,123 @@
+package net.zerotrust.authenticator
+
+import net.zerotrust.crypto.Base32Codec
+import java.net.URLDecoder
+import java.util.Locale
+
+/**
+ * 工业级 OTP URI 解析引擎 (完整支持 RFC 6238 TOTP 与 RFC 4226 HOTP，零 Android SDK 依赖)
+ */
+object OtpUriParser {
+    fun parseBatch(inputString: String): List<TotpAccount> {
+        val trimmed = inputString.trim()
+        if (GoogleMigrationParser.isMigrationUri(trimmed)) {
+            return GoogleMigrationParser.parse(trimmed)
+        }
+        val single = parse(trimmed)
+        return if (single != null) listOf(single) else emptyList()
+    }
+
+    fun parse(inputString: String): TotpAccount? {
+        val trimmed = inputString.trim()
+        val lower = trimmed.lowercase(Locale.US)
+
+        val isTotp = lower.startsWith("otpauth://totp/")
+        val isHotp = lower.startsWith("otpauth://hotp/")
+
+        if (isTotp || isHotp) {
+            return try {
+                val afterScheme = trimmed.substring(trimmed.indexOf("://") + 3)
+                val slashIdx = afterScheme.indexOf('/')
+                if (slashIdx < 0) return null
+                val pathAndQuery = afterScheme.substring(slashIdx + 1)
+
+                val (pathPart, queryPart) = if (pathAndQuery.contains('?')) {
+                    val qIdx = pathAndQuery.indexOf('?')
+                    Pair(pathAndQuery.substring(0, qIdx), pathAndQuery.substring(qIdx + 1))
+                } else {
+                    Pair(pathAndQuery, "")
+                }
+
+                val decodedPath = try {
+                    URLDecoder.decode(pathPart.replace("+", "%2B"), "UTF-8")
+                } catch (_: Exception) {
+                    pathPart
+                }
+
+                var pathIssuer = ""
+                var accountName = decodedPath.trim()
+                if (decodedPath.contains(':')) {
+                    val parts = decodedPath.split(':', limit = 2)
+                    pathIssuer = parts[0].trim()
+                    accountName = parts[1].trim()
+                }
+
+                val params = mutableMapOf<String, String>()
+                if (queryPart.isNotEmpty()) {
+                    for (pair in queryPart.split('&')) {
+                        val eqIdx = pair.indexOf('=')
+                        if (eqIdx > 0) {
+                            val k = pair.substring(0, eqIdx).trim().lowercase(Locale.US)
+                            val v = try {
+                                URLDecoder.decode(pair.substring(eqIdx + 1).replace("+", "%2B"), "UTF-8")
+                            } catch (_: Exception) {
+                                pair.substring(eqIdx + 1)
+                            }
+                            params[k] = v.trim()
+                        }
+                    }
+                }
+
+                val secret = params["secret"]?.trim() ?: return null
+                val cleanSecret = secret.replace(" ", "").replace("-", "").trimEnd('=').uppercase(Locale.US)
+                if (cleanSecret.isEmpty() || Base32Codec.decode(cleanSecret).isEmpty()) return null
+
+                val issuer = params["issuer"]?.ifBlank { pathIssuer } ?: pathIssuer
+                val rawDigits = params["digits"]?.toIntOrNull() ?: 6
+                val digits = rawDigits.coerceIn(6, 8)
+                val rawPeriod = params["period"]?.toIntOrNull() ?: 30
+                val period = if (rawPeriod <= 0) 30 else rawPeriod.coerceIn(5, 300)
+                val counter = (params["counter"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
+                val algoParam = params["algorithm"]?.uppercase(Locale.US) ?: "SHA1"
+
+                val algorithm = when (algoParam) {
+                    "SHA256", "HMACSHA256" -> "HmacSHA256"
+                    "SHA512", "HMACSHA512" -> "HmacSHA512"
+                    else -> "HmacSHA1"
+                }
+
+                TotpAccount(
+                    name = accountName.ifBlank { "默认账号" },
+                    issuer = issuer.ifBlank { "通用两步验证" },
+                    secretKey = cleanSecret,
+                    digits = digits,
+                    period = period,
+                    algorithm = algorithm,
+                    otpType = if (isHotp) OtpType.HOTP else OtpType.TOTP,
+                    counter = if (isHotp) counter else 0L
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        // 兼容纯 Base32 密钥直接扫码或手动粘贴
+        val cleanSecret = trimmed.replace(" ", "").replace("-", "").trimEnd('=').uppercase(Locale.US)
+        return try {
+            val decoded = Base32Codec.decode(cleanSecret)
+            if (decoded.isNotEmpty() && cleanSecret.length >= 8) {
+                TotpAccount(
+                    name = "导入账号",
+                    issuer = "快速扫码",
+                    secretKey = cleanSecret,
+                    digits = 6,
+                    period = 30,
+                    algorithm = "HmacSHA1",
+                    otpType = OtpType.TOTP
+                )
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
