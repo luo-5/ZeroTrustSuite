@@ -1,0 +1,42 @@
+[Unit]
+Description=ZeroTrust encrypted vault relay
+After=network.target
+RequiresMountsFor=/var/lib/zerotrust-relay
+
+[Service]
+Type=exec
+DynamicUser=true
+User=zerotrust-relay
+StateDirectory=zerotrust-relay
+StateDirectoryMode=0700
+WorkingDirectory=/opt/zerotrust-relay
+Environment=ZT_REQUIRE_ADMISSION_KEY=1 ZT_BIND_HOST=127.0.0.1 ZT_PORT=8088 ZT_STORAGE_DIR=/var/lib/zerotrust-relay
+EnvironmentFile=/etc/zerotrust-relay/relay.env
+ExecStart=/usr/bin/python3 -I -B -u /opt/zerotrust-relay/tokyo_sync_relay.py
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

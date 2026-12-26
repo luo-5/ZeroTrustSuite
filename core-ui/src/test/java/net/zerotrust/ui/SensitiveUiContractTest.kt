@@ -75,7 +75,10 @@ class SensitiveUiContractTest {
         val transfer = source("TokenTransferActions.kt")
         assertTrue("requireReAuth(ReAuthAction.EXPORT_PLAIN_URIS, onExport)" in transfer)
         assertTrue("确认导出明文密钥" in transfer)
-        assertTrue("ReAuthAction.EXPORT_PLAIN_NOTE" in source("KeepNoteEditorScreen.kt"))
+        val editor = source("KeepNoteEditorScreen.kt")
+        assertTrue("ReAuthAction.EXPORT_PLAIN_NOTE" in editor)
+        assertTrue("onRequestPrivacyReAuth(ReAuthAction.EXPORT_ENCRYPTED_BACKUP)" in editor)
+        assertTrue("onRequestPrivacyReAuth(ReAuthAction.CHANGE_NOTE_EXPIRY)" in editor)
         assertTrue("ReAuthAction.RESTORE_VAULT" in source("ZeroTrustLockScreen.kt"))
         assertTrue("ReAuthAction.RESTORE_VAULT, onImportLocalBackup" in source("SyncBackupCenterScreen.kt"))
     }

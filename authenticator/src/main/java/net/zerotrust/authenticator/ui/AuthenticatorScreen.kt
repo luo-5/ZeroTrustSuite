@@ -81,12 +81,14 @@ fun AuthenticatorScreen(
     }
 
     fun requireReAuth(action: ReAuthAction, onVerified: () -> Unit) {
+        val active = viewModel.sessionCheck()
+        val verified = { if (active()) onVerified() }
         BiometricReAuthGate.promptReAuth(
             activity = activity,
             action = action,
-            onSuccess = onVerified,
+            onSuccess = verified,
             onFallbackToPin = if (uiState.hasPinConfigured) {
-                { pendingPinAction = action; pendingPinSuccess = onVerified }
+                { if (active()) { pendingPinAction = action; pendingPinSuccess = verified } }
             } else null,
             onError = { err -> viewModel.postMessage(err) }
         )

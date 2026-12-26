@@ -18,11 +18,11 @@
   - [x] Wave 2: Mainstream 2FA Importer (Aegis / 2FAS / Ente / URI) & Compatible Exporter
   - [x] Wave 3: Authenticator Next-Code Preview, 30-Day Encrypted Trash & Lightweight Tag Filter
   - [x] Wave 4: Secure Notes Encrypted Image Attachments & Cloud Version Diff Preview
-- [ ] **Phase 3 (P1 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
+- [x] **Phase 3 (P1 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
   - [x] Wave 5: Standalone Offline Recovery CLI (`tools/zt_recovery_cli.py`) + Golden Vector Interop Tests
   - [x] Wave 6: Printable Offline Emergency Kit (A4 PDF Generator)
   - [x] Wave 7: Silent Auto-Sync (Unlocked-Session Debounced) & Unsynced Status Badge
-  - [ ] Wave 8: Self-Hosted Server Deployment Kit, Self-Destructing Notes & `v3.1.0` Version Bump
+  - [x] Wave 8: Self-Hosted Server Deployment Kit, Self-Destructing Notes & `v3.1.0` Version Bump
 
 ---
 
@@ -70,4 +70,5 @@ Device verification remains open for Android Keystore invalidation and biometric
 | Wave 4 | `f4f4472fc7c8` | 228/228 | 20/20 | 416 | 0 | In-vault images with bounded import and private previews. Read-only version diff, hash-bound reauthentication and snapshot-backed merge. Check image orientation, zoom, lock disposal and SAF on device. |
 | Wave 5 | `80a5798c325f` | 228/228 | 20/20 + 21/21 | 416 | 0 | Standalone recovery CLI and CI. Exact Android fixtures, both relay namespaces on loopback, hidden terminal input, minimum and installed crypto packages verified on Linux. Check Windows and macOS terminal permissions manually. |
 | Wave 6 | `2823bae7fbfe` | 236/236 | 20/20 + 21/21 | 416 | 0 | Gated SAF export of A4 recovery kits. Verified in-memory wipe on lock, output failure and completion. Read back 12 synthetic full-page QR renderings on JVM. Check Android PDF, paper scans and rotation on device. |
-| Wave 7 | This commit | 251/251 | 20/20 + 21/21 | 416 | 0 | Foreground-only 15 s coalescing and persisted pending/error badges in both apps. Tested policy, cancellation, retry, concurrent edits, undo, ordering, pins and legacy first sync on loopback. Verify network handoff and lifecycle on device. |
+| Wave 7 | `62c76075912a` | 251/251 | 20/20 + 21/21 | 416 | 0 | Foreground-only 15 s coalescing and persisted pending/error badges in both apps. Tested policy, cancellation, retry, concurrent edits, undo, ordering, pins and legacy first sync on loopback. Verify network handoff and lifecycle on device. |
+| Wave 8 | This commit | 275/275 | 26/26 + 23/23 | 414 | 0 | Non-root deployment kit, timed notes, expiry propagation, protected undo and document transfers. Verified configuration syntax, local TLS 1.3, Android to CLI expiry and both release APKs. Stage real hosting and test device clocks before rollout. |

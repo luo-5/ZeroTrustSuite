@@ -14,24 +14,37 @@ internal object NotesVaultEncoding {
     private const val START = "{\"notes\":["
     private const val END = "],\"deleted_ids\":"
 
-    fun requireFits(notes: List<SecureNote>, deleted: Set<String>) {
-        SecureBytes.use(encode(notes, deleted)) { Unit }
+    fun requireFits(notes: List<SecureNote>, deleted: Set<String>, expired: Set<String> = emptySet()) {
+        SecureBytes.use(encode(notes, deleted, expiredIds = expired)) { Unit }
     }
 
     fun encode(
         notes: List<SecureNote>,
         deleted: Set<String>,
         local: Boolean = false,
-        forUndo: Boolean = false
+        forUndo: Boolean = false,
+        expiredIds: Set<String> = emptySet(),
+        nowMs: Long = System.currentTimeMillis()
     ): ByteArray {
         val rows = ArrayList<ByteArray>()
-        val end = END + JSONArray().apply { deleted.forEach { put(it) } }.toString() + "}"
+        // Keep ordinary IDs for earlier clients. The optional reason only travels inside the AEAD.
+        val expired = if (local) expiredIds else expiredIds + NoteExpiry.dueIds(notes, nowMs)
+        val removed = deleted + expired
+        val end = buildString {
+            append(END)
+            append(JSONArray().apply { removed.forEach { put(it) } })
+            if (expired.isNotEmpty()) {
+                append(",\"expired_ids\":")
+                append(JSONArray().apply { expired.forEach { put(it) } })
+            }
+            append("}")
+        }
         return SecureBytes.use(end.toByteArray()) { tail ->
             var size = START.length + tail.size.toLong()
             try {
                 require(forUndo || size + V3_RESERVE <= MAX_BYTES) { LIMIT_MESSAGE }
                 for (note in notes) {
-                    if (!local && (note.isEffectivelyBlank() || note.id in deleted)) continue
+                    if (!local && (note.isEffectivelyBlank() || note.id in removed)) continue
                     val bytes = note.toJson().toString().toByteArray()
                     if (rows.isNotEmpty()) size++
                     rows.add(bytes)

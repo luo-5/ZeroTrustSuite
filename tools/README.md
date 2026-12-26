@@ -31,9 +31,9 @@ python3 tools/zt_recovery_cli.py export-markdown notes.ztbak --out text
 python3 tools/zt_recovery_cli.py export-markdown notes.ztbak --out private-text --include-locked
 ```
 
-- `decrypt-backup` 默认只显示验证摘要。`--out` 会将认证后的原始字节写为 `auth.json` 或 `notes.json`，包含全部密钥、私密记事、回收站以及图片数据。可用 `--namespace` 防止选错应用。口令首尾空格会保留。
+- `decrypt-backup` 默认只显示验证摘要。`--out` 会将认证后的内容写为 `auth.json` 或 `notes.json`，可能包含全部密钥、私密记事、回收站以及图片数据。若备份中存在已到期记事，工具按电脑时钟跳过这些内容并重新编码 JSON。其余情况保留原始字节。可用 `--namespace` 防止选错应用。口令首尾空格会保留。
 - `totp` 支持 SHA1、SHA256、SHA512，6 至 8 位和自定义周期。跳过回收站与 HOTP，不推进计数器。最后 5 秒显示下一组。请校准本机时钟，按 Ctrl+C 结束持续刷新。代码可能留在终端滚动记录中。
-- `export-markdown` 输出编号文件，标题、标签和状态存放在 YAML 前置信息中，正文保留 Markdown 或清单。默认跳过私密记事。加 `--include-locked` 后还需输入 `EXPORT` 确认。需要图片时请用完整 JSON 恢复，字段为 `attachments[].dataBase64`。
+- `export-markdown` 输出编号文件，标题、标签和状态存放在 YAML 前置信息中，正文保留 Markdown 或清单。始终跳过到期记事，默认也跳过私密记事。加 `--include-locked` 后还需输入 `EXPORT` 确认。需要图片时请用完整 JSON 恢复，字段为 `attachments[].dataBase64`。
 - 不覆盖已有文件。POSIX 新建目录和文件分别使用 `0700`、`0600`。请在私有加密卷中保存明文，尤其在 Windows 上先检查目录访问权限。避免云盘自动同步。Python 会清零本工具持有的可变缓冲区，解释器、加密库和终端可能保留不可变副本。
 
 ## 从自己的中继取回加密包

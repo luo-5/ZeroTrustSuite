@@ -5,6 +5,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.zerotrust.crypto.SyncKeyUnavailableException
 import net.zerotrust.notes.LegacyDemoCleaner
+import net.zerotrust.notes.ElapsedTimer
+import net.zerotrust.notes.isExpired
+import net.zerotrust.notes.NoteExpiry
 import net.zerotrust.notes.NotesBackupKeyManager
 import net.zerotrust.notes.NotesVaultRepository
 import net.zerotrust.notes.SecureNote
@@ -86,26 +89,33 @@ internal object NotesBackupImportProcessor {
 
         repo.mutationMutex.withLock {
             val latestLocal = repo.loadNotes()
-            if (repo.isLocked() || repo.savePreOpSnapshot().isFailure) {
+            val superseded = NoteExpiry.superseded(unpacked.elapsedTimers, latestLocal)
+            val remoteDeleted = unpacked.deletedIds - superseded
+            val expired = repo.getExpiredNoteIds() + (unpacked.expiredIds - superseded)
+            if (cleanRemote.size == 1 && cleanRemote.first().id in expired ||
+                cleanRemote.isEmpty() && unpacked.expiredIds.isNotEmpty() && unpacked.deletedIds == unpacked.expiredIds) {
+                return@withLock NotesImportOutcome.Failure("记事已到期，无法导入")
+            }
+            if (repo.isLocked() || repo.getLastVaultError() != null || repo.savePreOpSnapshot().isFailure) {
                 return@withLock NotesImportOutcome.Failure("无法保存操作前快照，已停止导入")
             }
 
             val isSingleNoteImport = unpacked.deletedIds.isEmpty() && cleanRemote.size == 1
             val allDeleted = if (isSingleNoteImport) repo.getDeletedNoteIds() - cleanRemote.first().id
-                else repo.getDeletedNoteIds() + unpacked.deletedIds + remoteDemos
+                else repo.getDeletedNoteIds() + remoteDeleted + remoteDemos
             val plan = NotesMergePlanner.planMerge(
                 localNotes = latestLocal,
                 remoteNotes = cleanRemote,
                 deletedIds = allDeleted,
                 baselineHashes = repo.getSyncBaselineHashes(),
-                preserveDeletedEdits = false
+                preserveDeletedEdits = false, expiredIds = expired, currentTimeMs = repo.clock()
             )
-            repo.saveNotes(plan.mergedNotes, allDeleted)
+            repo.saveNotes(plan.mergedNotes, allDeleted, expiredIds = plan.expiredIds)
             if (repo.isLocked() || repo.getLastVaultError() != null) {
                 return@withLock NotesImportOutcome.Failure(repo.getLastVaultError() ?: "导入未写入金库")
             }
             if (isSingleNoteImport) repo.removeDeletedNoteIds(listOf(cleanRemote.first().id))
-            else repo.mergeDeletedNoteIds(unpacked.deletedIds + remoteDemos)
+            else repo.mergeDeletedNoteIds(remoteDeleted + remoteDemos)
             repo.saveSyncBaselineHashes(plan.mergedNotes)
 
             val msg = when {
@@ -116,7 +126,7 @@ internal object NotesBackupImportProcessor {
                 else ->
                     "已成功解密并合并 ${cleanRemote.size} 条记事"
             }
-            NotesImportOutcome.Completed(message = msg, notes = plan.mergedNotes)
+            NotesImportOutcome.Completed(message = msg, notes = repo.loadNotes())
         }
     }
 
@@ -127,18 +137,28 @@ internal object NotesBackupImportProcessor {
         sourceLabel: String,
         selectedVersionCount: Int,
         offerDeletedRecovery: Boolean,
-        commitSyncMetaImmediately: Boolean
+        commitSyncMetaImmediately: Boolean,
+        expiredIds: Set<String> = emptySet(),
+        elapsedTimers: Map<String, ElapsedTimer> = emptyMap()
     ): MergeCommitStage = repo.mutationMutex.withLock {
         val latestLocal = repo.loadNotes()
+        check(!repo.isLocked() && repo.getLastVaultError() == null)
         val localDeleted = repo.getDeletedNoteIds()
+        val now = repo.clock()
+        val timers = elapsedTimers + cleanRemote.filter { it.isExpired(now) }
+            .associate { it.id to ElapsedTimer(it.updatedAt, it.expiresAt) }
+        val superseded = NoteExpiry.superseded(timers, latestLocal) - (expiredIds - elapsedTimers.keys)
+        val remoteDeleted = effectiveRemoteDeleted - superseded
+        val expired = repo.getExpiredNoteIds() + ((expiredIds + timers.keys) - superseded)
         if (offerDeletedRecovery) {
-            val previouslyDeleted = cleanRemote.filter { it.id in localDeleted }
+            val previouslyDeleted = cleanRemote.filter { it.id in localDeleted && it.id !in expired }
             if (previouslyDeleted.isNotEmpty()) {
                 return@withLock MergeCommitStage.PromptDeletedRecovery(
                     DeletedNotesRecoverySession(
                         sourceLabel = sourceLabel,
-                        remoteNotes = cleanRemote,
-                        remoteDeletedIds = effectiveRemoteDeleted,
+                        remoteNotes = cleanRemote.filterNot { it.id in expired },
+                        remoteDeletedIds = remoteDeleted + expired,
+                        expiredIds = expired,
                         deletedCandidates = previouslyDeleted,
                         selectedVersionCount = selectedVersionCount
                     )
@@ -147,30 +167,31 @@ internal object NotesBackupImportProcessor {
         }
 
         check(!repo.isLocked())
-        val allDeleted = localDeleted + effectiveRemoteDeleted
+        val allDeleted = localDeleted + remoteDeleted + expired
         val plan = NotesMergePlanner.planMerge(
             localNotes = latestLocal,
             remoteNotes = cleanRemote,
             deletedIds = allDeleted,
             baselineHashes = repo.getSyncBaselineHashes(),
-            preserveDeletedEdits = !offerDeletedRecovery
+            preserveDeletedEdits = !offerDeletedRecovery,
+            expiredIds = expired, currentTimeMs = repo.clock()
         )
         // Leave a live editor's base intact. A manual sync can review a conflicting server
         // change once editing finishes. No editor data enters a background worker.
         if (!commitSyncMetaImmediately) repo.editingNoteId()?.let { id ->
             val original = latestLocal.singleOrNull { it.id == id }
             val merged = plan.mergedNotes.singleOrNull { it.id == id }
-            check(original == merged || (original != null && merged != null &&
+            check(id in plan.expiredIds || original == merged || (original != null && merged != null &&
                 NotesMergePlanner.isContentEquivalent(original, merged))) { "请完成编辑后再同步" }
         }
         repo.savePreOpSnapshot().getOrThrow()
-        repo.saveNotes(plan.mergedNotes, allDeleted, twoWaySync = !commitSyncMetaImmediately)
+        repo.saveNotes(plan.mergedNotes, allDeleted, twoWaySync = !commitSyncMetaImmediately, expiredIds = plan.expiredIds)
         check(!repo.isLocked() && repo.getLastVaultError() == null)
-        repo.mergeDeletedNoteIds(effectiveRemoteDeleted)
+        repo.mergeDeletedNoteIds(remoteDeleted)
         if (commitSyncMetaImmediately) {
             repo.saveSyncBaselineHashes(plan.mergedNotes)
             repo.preferences.setLastCloudSyncMs(System.currentTimeMillis())
         }
-        MergeCommitStage.Merged(plan, allDeleted)
+        MergeCommitStage.Merged(plan.copy(mergedNotes = repo.loadNotes()), repo.getDeletedNoteIds())
     }
 }

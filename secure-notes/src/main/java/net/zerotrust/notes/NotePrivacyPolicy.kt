@@ -33,14 +33,14 @@ object NotePrivacyPolicy {
         note.isLocked && note.id !in sessionUnlockedIds
 
     fun visibleAttachments(note: SecureNote, sessionUnlockedIds: Set<String>): List<NoteAttachment> =
-        if (isNoteLockedHidden(note, sessionUnlockedIds)) emptyList() else note.attachments
+        if (note.isExpired() || isNoteLockedHidden(note, sessionUnlockedIds)) emptyList() else note.attachments
 
     fun displayTitleForListOrPreview(
         note: SecureNote,
         sessionUnlockedIds: Set<String>,
         untitledFallback: String = "无标题记事"
     ): String {
-        return if (isNoteLockedHidden(note, sessionUnlockedIds)) {
+        return if (note.isExpired() || isNoteLockedHidden(note, sessionUnlockedIds)) {
             MASKED_LOCKED_NOTE_TITLE
         } else {
             note.title.ifBlank { untitledFallback }
@@ -56,7 +56,7 @@ object NotePrivacyPolicy {
         val lockedOnlyCandidates = LinkedHashSet<String>()
 
         for (note in notes) {
-            if (note.isEffectivelyBlank()) continue
+            if (note.isEffectivelyBlank() || note.isExpired()) continue
             if (isNoteLockedHidden(note, sessionUnlockedIds)) {
                 lockedOnlyCandidates.addAll(note.tags)
             } else if (!note.isTrashed) {
@@ -78,7 +78,7 @@ object NotePrivacyPolicy {
         searchQuery: String,
         sessionUnlockedIds: Set<String>
     ): Boolean {
-        if (note.isEffectivelyBlank()) return false
+        if (note.isEffectivelyBlank() || note.isExpired()) return false
         val lockedHidden = isNoteLockedHidden(note, sessionUnlockedIds)
 
         val sectionMatch = when (section) {

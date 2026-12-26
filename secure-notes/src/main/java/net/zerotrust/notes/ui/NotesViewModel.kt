@@ -18,6 +18,7 @@ import net.zerotrust.notes.NoteSortOrder
 import net.zerotrust.notes.NotesBackupKeyManager
 import net.zerotrust.notes.NotesVaultRepository
 import net.zerotrust.notes.SecureNote
+import net.zerotrust.notes.isExpired
 import net.zerotrust.notes.sync.DeletedNotesRecoverySession
 import net.zerotrust.notes.sync.NotesSyncCoordinator
 import net.zerotrust.sync.RelayApiClient
@@ -30,12 +31,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     val repo = NotesVaultRepository(application)
     val backupKeyManager = NotesBackupKeyManager(application)
     val syncCoordinator = NotesSyncCoordinator(application, repo, backupKeyManager)
-    val exportImport = NotesExportImportCoordinator(application, repo, backupKeyManager)
+    val exportImport = NotesExportImportCoordinator(application, repo, backupKeyManager, ::sessionCheck)
     private val sessionGuard = NotesSessionGuard()
     private val autoLockController: MonotonicAutoLockController = repo.preferences.createAutoLockController()
 
     private val _uiState = MutableStateFlow(buildInitialState())
     val uiState: StateFlow<NotesUiState> = _uiState.asStateFlow()
+
+    internal fun sessionCheck(): () -> Boolean {
+        val gen = sessionGuard.current()
+        return { !uiState.value.isLocked && sessionGuard.isActive(gen, repo::isLocked) }
+    }
 
     val emergencyKit = net.zerotrust.ui.sync.EmergencyKitExport(
         application.contentResolver, viewModelScope, syncCoordinator.getSyncKeyStore(), syncCoordinator.relayProfiles
@@ -69,24 +75,31 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var activeDirtyDraft: SecureNote? = null
-    private val pendingExports = NotesPendingExportBuffer()
+        set(value) {
+            field = value
+            expiry.trackDraft(value)
+        }
+    internal val pendingDocuments = NotesPendingExportBuffer()
+    private val expiry: NotesExpiryMonitor = NotesExpiryMonitor(viewModelScope, repo, _uiState, sessionGuard) { ids ->
+        if (activeDirtyDraft?.id in ids) activeDirtyDraft = null
+        pendingDocuments.discardExpired(ids)
+        net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
+    }
 
-    fun setPendingFullExportPayload(payload: String?) = pendingExports.setFullBackupPayload(payload)
-    fun consumePendingFullExportPayload(): String? = pendingExports.consumeFullBackupPayload()
-    fun setPendingMarkdownExportNote(note: SecureNote?) = pendingExports.setMarkdownExportNote(note)
-    fun consumePendingMarkdownExportNote(): SecureNote? = pendingExports.consumeMarkdownExportNote()
-    fun setPendingZtnoteExportTarget(note: SecureNote, passphraseChars: CharArray) =
-        pendingExports.setZtnoteExportTarget(note, passphraseChars)
-    fun consumePendingZtnoteExportTarget(): Pair<SecureNote, CharArray>? = pendingExports.consumeZtnoteExportTarget()
+    internal fun launchDocumentPicker(launch: () -> Unit) {
+        val active = !uiState.value.isLocked && !repo.isLocked()
+        if (!pendingDocuments.launchPicker(active, launch) && active) postMessage("无法打开文件选择器，请检查系统设置")
+    }
+
     fun clearPendingExportStates() {
         emergencyKit.clear()
-        pendingExports.clearAll()
+        pendingDocuments.clearAll()
     }
 
     override fun onCleared() {
         syncDelegate.autoSync.close()
         emergencyKit.clear()
-        pendingExports.clearAll()
+        pendingDocuments.clearAll()
         activeDirtyDraft = null
         sessionGuard.invalidateOnLock()
         syncDelegate.cancelPending()
@@ -176,7 +189,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openNoteInEditor(note: SecureNote) {
-        if (repo.isLocked() || net.zerotrust.notes.NotePrivacyPolicy.isNoteLockedHidden(note, uiState.value.sessionUnlockedNoteIds)) return
+        if (note.isExpired() || note.id in repo.getExpiredNoteIds() || repo.isLocked()) return
+        if (net.zerotrust.notes.NotePrivacyPolicy.isNoteLockedHidden(note, uiState.value.sessionUnlockedNoteIds)) return
         activeDirtyDraft = null
         _uiState.update {
             it.copy(route = NotesRoute.Editor(initialNote = note, isNewNote = false), activeSheet = NotesSheet.None)
@@ -211,6 +225,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateDirtyEditorDraft(draft: SecureNote?) {
+        if (draft != null && (uiState.value.route as? NotesRoute.Editor)?.initialNote?.id != draft.id) return
         activeDirtyDraft = draft
     }
 
@@ -266,6 +281,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun duplicateNote(source: SecureNote) {
+        if (source.isExpired() || source.id in repo.getExpiredNoteIds()) return
         val duplicated = source.copy(
             id = UUID.randomUUID().toString(),
             title = if (source.title.isBlank()) "记事副本" else "${source.title} (副本)",
@@ -321,6 +337,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppBackgrounded(isChangingConfigurations: Boolean) {
+        expiry.foreground(false)
         syncDelegate.autoSync.foreground(false)
         securityDelegate.onAppBackgrounded(isChangingConfigurations, activeDirtyDraft) { dirty ->
             commitEditorChanges(dirty, hasUnsavedChanges = true, closeEditor = false)
@@ -329,6 +346,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded(isChangingConfigurations: Boolean) {
         securityDelegate.onAppForegrounded(isChangingConfigurations, activeDirtyDraft)
+        expiry.foreground(true)
         syncDelegate.autoSync.foreground(true)
     }
 
@@ -360,11 +378,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun restorePreOpSnapshot() = securityDelegate.restorePreOpSnapshot()
     fun clearVaultErrorAndReset() = securityDelegate.clearVaultErrorAndReset()
 
-    fun importBackupUri(uri: Uri) {
+    fun importBackupUri(uri: Uri?) {
+        if (!pendingDocuments.consumeImportRequest() || uri == null || uiState.value.isLocked) return
+        val active = sessionCheck()
         viewModelScope.launch {
             exportImport.readUtf8FromUri(uri).fold(
-                onSuccess = { raw -> syncDelegate.importEncryptedText(raw) },
-                onFailure = { err -> postMessage("读取文件失败: ${err.message}") }
+                onSuccess = { raw -> if (active()) syncDelegate.importEncryptedText(raw) },
+                onFailure = { if (active()) postMessage("无法读取备份，请检查文件格式和 16 MiB 上限") }
             )
         }
     }

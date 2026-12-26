@@ -1,17 +1,25 @@
-# ZeroTrustSuite v3.0.1
+# ZeroTrustSuite v3.1.0
 
 ZeroTrustSuite 是一套基于零知识端到端加密（E2EE）架构的双应用 Android 安全套件与可验证盲存储同步中继，由本地加密验证器（`:authenticator`）与端到端加密安全记事本（`:secure-notes`）组成。
 
-## 模块架构（五模块高内聚）
+## v3.1.0 更新
+
+两款应用同步升级到 `versionCode = 5`。可保存并测试多个中继节点，选择仅在前台解锁时自动同步，或继续使用默认的手动模式。恢复方式增加 [电脑端 CLI](tools/README.md) 和可打印的 A4 应急单。自托管用户可按 [部署手册](server/DEPLOY.md) 选择 Compose 或 systemd。
+
+- 验证器新增 Aegis、2FAS 和标准 URI 文件迁移，支持标签、下一组动态码预览和 30 天加密回收站。
+- 记事本新增加密图片、云端历史差异预览和定时销毁。使用定时销毁前请先升级所有参与同步的设备。
+
+## 模块与验收范围
 
 | 模块 / 服务 | 职责定位 | 规模与测试 |
 | --- | --- | --- |
-| `:core-crypto` | 硬件 Keystore V2 (`*_v2` 别名 + 领域隔离 AAD)、`SecureBytes` / `WipeableByteArrayOutputStream` 内存擦除、`AeadCipher` (AES-256-GCM)、Argon2id、PIN 持久化退避、`AuthBoundKeyManager` 强生物识别硬件密钥、NFC 标签读写与 NTAG21x 可逆写保护、`WindowHardener` 防截屏工具 | 36 `.kt`，36 项单测 |
-| `:core-sync` | `ZeroTrustEnvelopeV3` 统一认证信封、`RollbackStateStore` 防回滚序列与前驱密文哈希链、`LegacyEnvelopeDecoder` 外层不可信元数据隔离、`RelayApiClient` 可配置 SPKI 固定客户端与 V1/V2 版本化云同步协议 | 14 `.kt`，19 项单测 |
-| `:core-ui` | 统一 Material 3 主题系统（`ZeroTrustTheme`）、`ZeroTrustLockScreen` 与加密恢复弹窗、`BiometricReAuthGate`、通用 `SecurityCenterScreen` / `SyncBackupCenterScreen` / `CloudVersionPickerScreen` 及 NFC 共享交互组件 | 35 `.kt`，8 项单测 |
-| `:authenticator` | 方案 A 极简单页 TOTP/HOTP 令牌库：搜索、防窥遮罩、三项极简添加面板（扫码/相册/手动）、单点复制、长按操作、Google Authenticator 迁移导入导出、`.ztbak` 与 NFC 防篡改离线备份 | 50 `.kt`，49 项单测 |
-| `:secure-notes` | Keep 风格端到端加密记事本：单篇加密分享、标签权限与隐私侧信道隔离、生物识别/PIN 双锁、`.ztbak` / `.ztnote` 导出导入、操作前加密快照恢复与盲中继多版本同步 | 50 `.kt`，38 项单测 |
-| `server/tokyo_sync_relay.py` | 零知识盲存储中继服务端 v4.1：按 Vault-Id 物理分桶、V2 版本化环状裁剪与预认证限流隔离、HTTP/1.1 Keep-Alive 请求边界复位与服务端防滥用硬化 | Python 单文件 + 17 项集成单测 |
+| `:core-crypto` | 硬件 Keystore V2 (`*_v2` 别名 + 领域隔离 AAD)、`SecureBytes` / `WipeableByteArrayOutputStream` 内存擦除、`AeadCipher` (AES-256-GCM)、Argon2id、PIN 持久化退避、`AuthBoundKeyManager` 强生物识别硬件密钥、NFC 标签读写与 NTAG21x 可逆写保护、`WindowHardener` 防截屏工具 | 39 `.kt`，44 项单测 |
+| `:core-sync` | `ZeroTrustEnvelopeV3` 统一认证信封、`RollbackStateStore` 防回滚序列与前驱密文哈希链、`LegacyEnvelopeDecoder` 外层不可信元数据隔离、`RelayApiClient` 可配置 SPKI 固定客户端与 V1/V2 版本化云同步协议 | 26 `.kt`，48 项单测 |
+| `:core-ui` | 统一 Material 3 主题系统（`ZeroTrustTheme`）、`ZeroTrustLockScreen` 与加密恢复弹窗、`BiometricReAuthGate`、通用 `SecurityCenterScreen` / `SyncBackupCenterScreen` / `CloudVersionPickerScreen` 及 NFC 共享交互组件 | 43 `.kt`，21 项单测 |
+| `:authenticator` | 方案 A 极简单页 TOTP/HOTP 令牌库：搜索、防窥遮罩、三项极简添加面板（扫码/相册/手动）、单点复制、长按操作、Google Authenticator 迁移导入导出、`.ztbak` 与 NFC 防篡改离线备份 | 63 `.kt`，83 项单测 |
+| `:secure-notes` | Keep 风格端到端加密记事本：单篇加密分享、标签权限与隐私侧信道隔离、生物识别/PIN 双锁、`.ztbak` / `.ztnote` 导出导入、操作前加密快照恢复与盲中继多版本同步 | 67 `.kt`，79 项单测 |
+| `server/tokyo_sync_relay.py` | 零知识盲存储中继服务端 v4.1：按 Vault-Id 物理分桶、V2 版本化环状裁剪与预认证限流隔离、HTTP/1.1 Keep-Alive 请求边界复位与服务端防滥用硬化 | Python 标准库，26 项测试 |
+| [`tools/zt_recovery_cli.py`](tools/README.md) | 电脑端离线恢复、动态码查看、Markdown 导出和密文版本拉取 | Python 3.10+，23 项测试 |
 
 ## 安全特性概览
 
@@ -36,6 +44,14 @@ TOTP 周期最后 5 秒会显示下一组动态码，开启防窥后两组同时
 
 在云端历史中单选一个版本，点“对比差异”。它会显示从本机到所选版本的新增、移除和修改，任一侧仍锁定的私密记事只显示占位提示。对比不会改变同步水位。确认后验证身份、复核快照并按原有规则合并，保留冲突副本。可从同步中心撤销最近一次合并。
 
+## 记事定时销毁
+
+在记事编辑器的更多操作里点“定时自动销毁”，选择永不、1 小时、24 小时、7 天或 30 天并验证身份。计时从验证通过时开始，按设备时钟计算。普通编辑不会重置期限。卡片和编辑器会显示倒计时，未解锁的私密卡片隐藏计时和图片信息。
+
+前台解锁时，应用会关闭到期记事的编辑器和待导出内容，永久移除记事及其图片，跳过回收站。应用关闭或金库锁定时，清理会在下次加载、解锁或返回前台时执行。同步在拉取和上传前再检查一次。删除标记会随下次成功同步传播。操作前快照会剔除已销毁的内容，撤销不会恢复它们。
+
+请在各设备使用支持定时销毁的版本并校准时钟。旧客户端无法执行新期限。**定时销毁无法撤回已经导出的副本，也不会改写中继上保留的历史密文或离线备份。** 新版应用和恢复工具在读取备份时会过滤已到期的记事。需要彻底清理所有副本时，请同时处理备份、旧设备及历史版本。
+
 ## 纸质应急恢复单
 
 两款应用都可以在同步备份中心选择“导出纸质应急恢复单 (PDF)”。确认风险并验证身份后，在系统文件选择器中选择离线存储位置。每份单页 A4 包含当前应用的密钥和二维码、金库指纹、节点地址、恢复步骤和 NFC 分片位置记录栏。默认不打印准入密钥。打印后请锁入保险箱，清理多余文件与打印队列。换密钥后请更新纸质记录。
@@ -56,31 +72,36 @@ TOTP 周期最后 5 秒会显示下一组动态码，开启防窥后两组同时
 
 “测试连接”只读取中继的 `/health`，使用 `X-ZT-Probe: admission` 请求准入状态。可选的 `X-ZT-Relay-Key` 只用于该请求。探测不携带金库 ID、同步令牌或数据，服务端不创建金库、目录或令牌。未携带探测头的健康请求保持 v4.1 行为。旧版响应缺少 `admission` 字段时，界面会明确显示准入未验证。TLS 由系统信任链验证，界面只对构建时配置的默认主机标注有效期内的 SPKI 固定配置。
 
+## 自托管中继
+
+[部署手册](server/DEPLOY.md)提供 Compose 和 systemd 两种部署方式、Nginx TLS 1.3 模板、健康检查、备份还原及本地证书 SPKI 提取步骤。两种服务模板都要求准入密钥，默认只向宿主机回环地址开放中继端口。
+
 ## 本地配置注入（中继域名与 SPKI 证书固定）
 
 仓库默认使用占位域名 `relay.example.com` 且不包含私人基础设施信息。请参考根目录 [`local.properties.example`](local.properties.example) 在本地 `local.properties`（已被 `.gitignore` 忽略）中配置自己的中继节点：
 
 ```properties
-zt.relay.host=relay.your-domain.example
+zt.relay.host=relay.example.com
 zt.relay.pinExpiration=2030-01-01
-zt.relay.spkiPins=<PRIMARY_CA_SPKI_SHA256_BASE64>,<BACKUP_ROOT_SPKI_SHA256_BASE64>
+# zt.relay.spkiPins=PRIMARY_CA_SPKI_SHA256_BASE64,BACKUP_ROOT_SPKI_SHA256_BASE64
 ```
 
 也支持通过环境变量 `ZT_RELAY_HOST`、`ZT_RELAY_SPKI_PINS`、`ZT_RELAY_PIN_EXPIRATION` 或 Gradle `-P` 参数覆盖。
 
 ## 构建与测试
 
-```powershell
-# 运行全部 5 个 Android 模块单元测试 + R8 Release 打包
-.\gradlew.bat clean testDebugUnitTest assembleRelease --console=plain
+准备 JDK 17、Android SDK 35 和 Python 3.10 或以上版本。恢复工具的依赖请安装到虚拟环境中。完整验收另含 [静态与防泄漏检查](.github/workflows/ci.yml)，交接记录见 [PROGRESS.md](docs/codex/PROGRESS.md)。
 
-# 运行盲存储中继服务端测试（17 项）
-python -m unittest discover -s server -v
+```sh
+./gradlew testDebugUnitTest assembleRelease --no-daemon --console=plain
+python3 -m unittest discover -s server -v
+python3 -m pip install -r tools/requirements.txt
+python3 -m unittest discover -s tools -v
 ```
 
-> 说明：正式版签名通过环境变量 `ZT_KEYSTORE_PATH`、`ZT_KEYSTORE_PASSWORD`、`ZT_KEY_ALIAS`、`ZT_KEY_PASSWORD` 注入；未设置时 Release 任务会回退至调试签名配置并打印 `[SECURITY WARNING]`。连接真机后可执行以下命令原地覆盖安装：
+Windows 可改用 `.\gradlew.bat` 和 `py -3`。正式版签名通过环境变量 `ZT_KEYSTORE_PATH`、`ZT_KEYSTORE_PASSWORD`、`ZT_KEY_ALIAS`、`ZT_KEY_PASSWORD` 注入。未设置时 Release 构建会使用调试签名并打印 `[SECURITY WARNING]`。升级已有安装前，请确保签名一致并保留可恢复的离线备份。
 
-```powershell
+```sh
 adb install -r authenticator/build/outputs/apk/release/authenticator-release.apk
 adb install -r secure-notes/build/outputs/apk/release/secure-notes-release.apk
 ```

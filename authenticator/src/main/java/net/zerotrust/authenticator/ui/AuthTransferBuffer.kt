@@ -46,20 +46,8 @@ internal class AuthTransferBuffer {
     }
 
     companion object {
-        fun readDocument(input: InputStream): ByteArray = WipeableByteArrayOutputStream(8192).use { out ->
-            val chunk = ByteArray(8192)
-            try {
-                while (true) {
-                    val n = input.read(chunk)
-                    if (n < 0) break
-                    require(n > 0 && n <= TokenMigration.MAX_BYTES - out.size())
-                    out.write(chunk, 0, n)
-                }
-                out.toByteArrayAndWipe()
-            } finally {
-                chunk.fill(0)
-            }
-        }
+        fun readDocument(input: InputStream, checkActive: () -> Unit): ByteArray =
+            net.zerotrust.crypto.VaultDocumentIo.read(input, TokenMigration.MAX_BYTES, checkActive)
 
         fun exportUris(accounts: List<TotpAccount>): ByteArray = WipeableByteArrayOutputStream().use { out ->
             val active = accounts.filterNot { it.isTrashed }

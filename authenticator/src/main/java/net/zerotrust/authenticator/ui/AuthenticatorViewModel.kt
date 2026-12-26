@@ -36,6 +36,11 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     private val _uiState = MutableStateFlow(buildInitialState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
+    internal fun sessionCheck(): () -> Boolean {
+        val gen = sessionGuard.current()
+        return { !uiState.value.isLocked && sessionGuard.isActive(gen, storage::isLocked) }
+    }
+
     val emergencyKit = net.zerotrust.ui.sync.EmergencyKitExport(
         application.contentResolver, viewModelScope, syncCoordinator.getSyncKeyStore(), syncCoordinator.relayProfiles
     ) { !storage.isLocked() && !uiState.value.isLocked && uiState.value.route == AuthRoute.SyncCenter }

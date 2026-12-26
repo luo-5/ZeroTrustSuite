@@ -13,12 +13,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import net.zerotrust.crypto.NfcShamirCodec
 import net.zerotrust.notes.NotePrivacyPolicy
 import net.zerotrust.notes.NotesCloudSyncManager
 import net.zerotrust.notes.NotesPreferences
 import net.zerotrust.notes.SecureNote
+import net.zerotrust.notes.isExpired
 import net.zerotrust.notes.ui.dialogs.PrivacyPinSetupDialog
 import net.zerotrust.notes.ui.dialogs.PrivacyPinVerificationDialog
 import net.zerotrust.notes.ui.screens.KeepMainBoardScreen
@@ -53,11 +55,20 @@ fun NotesRootScreen(
 
     LaunchedEffect(uiState.isLocked) {
         if (uiState.isLocked) {
+            scope.coroutineContext.cancelChildren()
             viewModel.clearPendingExportStates()
             showPinVerifyDialog = false
             pendingAfterPinVerify = null
             showPinSetupDialog = false
             pendingAfterPinSetup = null
+        }
+    }
+
+    val editingId = (uiState.route as? NotesRoute.Editor)?.initialNote?.id
+    LaunchedEffect(editingId) {
+        if (editingId == null && pendingAfterPinVerify != null) {
+            showPinVerifyDialog = false
+            pendingAfterPinVerify = null
         }
     }
 
@@ -70,12 +81,14 @@ fun NotesRootScreen(
     }
 
     fun requireReAuth(action: ReAuthAction, onVerified: () -> Unit) {
+        val active = viewModel.sessionCheck()
+        val verified = { if (active()) onVerified() }
         BiometricReAuthGate.promptReAuth(
             activity = activity,
             action = action,
-            onSuccess = onVerified,
+            onSuccess = verified,
             onFallbackToPin = if (uiState.hasPinConfigured) {
-                { pendingAfterPinVerify = onVerified; showPinVerifyDialog = true }
+                { if (active()) { pendingAfterPinVerify = verified; showPinVerifyDialog = true } }
             } else null,
             onError = { err ->
                 if (!uiState.hasPinConfigured) {
@@ -95,16 +108,25 @@ fun NotesRootScreen(
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) viewModel.importBackupUri(uri)
+        viewModel.importBackupUri(uri)
+    }
+
+    fun requestImport() {
+        if (viewModel.uiState.value.isLocked) return
+        viewModel.pendingDocuments.requestImport()
+        viewModel.launchDocumentPicker { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) }
     }
 
     val exportFullBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
-        val payload = viewModel.consumePendingFullExportPayload()
+        val payload = viewModel.pendingDocuments.consumeFullBackupPayload()
+        if (uri != null && payload == null && !viewModel.uiState.value.isLocked) {
+            viewModel.postMessage("备份已失效，请重新导出")
+        }
         if (uri != null && payload != null) {
             scope.launch {
-                viewModel.exportImport.writeUtf8ToUri(uri, payload)
+                viewModel.exportImport.writeUtf8ToUri(uri, payload.armored, validUntil = payload.validUntil)
                     .onSuccess { viewModel.postMessage("已导出 V3 加密备份文件 (.ztbak)") }
                     .onFailure { err -> viewModel.postMessage("导出备份失败: ${err.message}") }
             }
@@ -114,7 +136,7 @@ fun NotesRootScreen(
     val exportMarkdownLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown")
     ) { uri: Uri? ->
-        val target = viewModel.consumePendingMarkdownExportNote()
+        val target = viewModel.pendingDocuments.consumeMarkdownExportNote()
         if (uri != null && target != null) {
             scope.launch {
                 viewModel.exportImport.writeSingleNoteMarkdownToUri(uri, target)
@@ -127,21 +149,23 @@ fun NotesRootScreen(
     val exportZtnoteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri: Uri? ->
-        val target = viewModel.consumePendingZtnoteExportTarget()
+        val target = viewModel.pendingDocuments.consumeZtnoteExportTarget()
         if (target == null) return@rememberLauncherForActivityResult
         if (uri == null) {
             Arrays.fill(target.second, '\u0000')
             return@rememberLauncherForActivityResult
         }
+        val active = viewModel.sessionCheck()
         scope.launch {
             viewModel.exportImport.buildSingleNoteEncryptedPayload(target.first, target.second)
                 .onSuccess { armored ->
-                    viewModel.exportImport.writeUtf8ToUri(uri, armored)
+                    if (!active() || target.first.isExpired()) return@onSuccess
+                    viewModel.exportImport.writeUtf8ToUri(uri, armored, target.first)
                         .onSuccess { viewModel.postMessage("已导出 V3 加密单篇备份 (.ztnote)") }
                         .onFailure { err -> viewModel.postMessage("写入文件失败: ${err.message}") }
                 }
                 .onFailure { err -> viewModel.postMessage("加密导出失败: ${err.message}") }
-        }
+        }.invokeOnCompletion { target.second.fill('\u0000') }
     }
 
     if (uiState.finishingLock) return
@@ -194,7 +218,7 @@ fun NotesRootScreen(
             viewModel = viewModel,
             snackbarHostState = snackbarHostState,
             onImportBackupOrNote = {
-                requireReAuth(ReAuthAction.RESTORE_VAULT) { importLauncher.launch(arrayOf("*/*")) }
+                requireReAuth(ReAuthAction.RESTORE_VAULT, ::requestImport)
             },
             onRequestReAuth = ::requireReAuth,
             onRequestPinSetupIfNeeded = ::requirePinSetupIfNeeded
@@ -221,13 +245,22 @@ fun NotesRootScreen(
             onMoveToTrash = viewModel::moveToTrash,
             onDuplicateNote = viewModel::duplicateNote,
             onRequestMarkdownExport = { snap ->
-                viewModel.setPendingMarkdownExportNote(snap)
-                exportMarkdownLauncher.launch(NotesExportImportCoordinator.sanitizeFilename(snap.title, "md"))
+                viewModel.pendingDocuments.setMarkdownExportNote(snap)
+                viewModel.launchDocumentPicker {
+                    exportMarkdownLauncher.launch(NotesExportImportCoordinator.sanitizeFilename(snap.title, "md"))
+                }
             },
             onRequestZtnoteExport = { snap ->
                 viewModel.openSheet(NotesSheet.SingleNoteEncryptExport(snap))
             },
-            onRequestPrivacyReAuth = ::requireReAuth
+            onRequestPrivacyReAuth = { action, verified ->
+                val requestedId = route.initialNote.id
+                requireReAuth(action) {
+                    val active = viewModel.uiState.value
+                    val current = (active.route as? NotesRoute.Editor)?.initialNote
+                    if (!active.isLocked && current != null && current.id == requestedId && !current.isExpired()) verified()
+                }
+            }
         )
 
         NotesRoute.SyncCenter -> SyncBackupCenterScreen(
@@ -255,17 +288,21 @@ fun NotesRootScreen(
             onUndoLastSync = viewModel::undoLastSync,
             onOpenNfcWizard = { viewModel.navigateTo(NotesRoute.NfcWizard) },
             onExportLocalBackup = {
+                val active = viewModel.sessionCheck()
                 scope.launch {
-                    viewModel.exportImport.buildFullBackupPayload(uiState.notes)
-                        .onSuccess { armored ->
-                            viewModel.setPendingFullExportPayload(armored)
+                    viewModel.exportImport.buildFullBackupPayload()
+                        .onSuccess { payload ->
+                            if (!active()) return@onSuccess
+                            viewModel.pendingDocuments.setFullBackupPayload(payload)
                             val df = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                            exportFullBackupLauncher.launch("ZeroTrust_Notes_V3_$df.ztbak")
+                            viewModel.launchDocumentPicker {
+                                exportFullBackupLauncher.launch("ZeroTrust_Notes_V3_$df.ztbak")
+                            }
                         }
                         .onFailure { err -> viewModel.postMessage("导出准备失败: ${err.message}") }
                 }
             },
-            onImportLocalBackup = { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
+            onImportLocalBackup = ::requestImport,
             relayProfiles = viewModel.syncCoordinator.relayProfiles,
             emergencyKit = viewModel.emergencyKit,
             autoSync = uiState.autoSync,
@@ -333,8 +370,10 @@ fun NotesRootScreen(
         requireReAuth = ::requireReAuth,
         viewModel = viewModel,
         onLaunchSingleNoteExport = { snap, passChars ->
-            viewModel.setPendingZtnoteExportTarget(snap, passChars)
-            exportZtnoteLauncher.launch(NotesExportImportCoordinator.sanitizeFilename(snap.title, "ztnote"))
+            viewModel.pendingDocuments.setZtnoteExportTarget(snap, passChars)
+            viewModel.launchDocumentPicker {
+                exportZtnoteLauncher.launch(NotesExportImportCoordinator.sanitizeFilename(snap.title, "ztnote"))
+            }
         }
     )
 

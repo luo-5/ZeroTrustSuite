@@ -1,5 +1,6 @@
 package net.zerotrust.authenticator.migration
 
+import java.io.ByteArrayInputStream
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
@@ -10,6 +11,7 @@ import javax.crypto.spec.SecretKeySpec
 import net.zerotrust.authenticator.OtpType
 import net.zerotrust.authenticator.TotpAccount
 import net.zerotrust.authenticator.ui.AuthTransferBuffer
+import net.zerotrust.authenticator.ui.VaultSessionGuard
 import net.zerotrust.crypto.SecureBytes
 import org.bouncycastle.crypto.generators.SCrypt
 import org.json.JSONArray
@@ -17,6 +19,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -200,5 +203,25 @@ class TokenMigrationTest {
         assertEquals(12L, existing.counter)
         assertTrue(existing.isPinned)
         assertFalse(result.report(2).contains(secret))
+    }
+
+    @Test
+    fun selectingAnImportDoesNotPermitReadingAcrossLockAndReopen() {
+        val session = VaultSessionGuard()
+        val gen = session.current()
+        SecureBytes.use(bytes(18_000)) { source ->
+            val stream = object : ByteArrayInputStream(source) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    session.invalidateOnLock()
+                    return super.read(b, off, minOf(128, len))
+                }
+            }
+            assertThrows(IllegalStateException::class.java) {
+                AuthTransferBuffer.readDocument(stream) {
+                    check(session.isActive(gen) { false })
+                }
+            }
+            assertEquals(source.size - 128, stream.available())
+        }
     }
 }

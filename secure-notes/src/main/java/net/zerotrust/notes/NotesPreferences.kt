@@ -331,6 +331,9 @@ class NotesPreferences internal constructor(
     fun getDeletedNoteIds(nowMs: Long = System.currentTimeMillis()): Set<String> =
         tombstones.getDeletedNoteIds(nowMs)
 
+    internal fun getExpiredNoteIds(): Set<String> = tombstones.getExpiredNoteIds()
+    internal fun recordExpiredNoteIds(ids: Set<String>) = tombstones.recordExpiredNoteIds(ids)
+
     fun recordDeletedNoteId(id: String, deletedAtMs: Long = System.currentTimeMillis()) =
         tombstones.recordDeletedNoteId(id, deletedAtMs)
 

@@ -14,8 +14,8 @@ android {
         applicationId = "net.zerotrust.authenticator"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "3.0.1"
+        versionCode = 5
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1,0 +1,6 @@
+# Only the relay and the build instructions belong in the build context.
+**
+!tokyo_sync_relay.py
+!deploy/
+deploy/*
+!deploy/Dockerfile

@@ -66,6 +66,13 @@ class NoteEditorState(
     var attachments by mutableStateOf(baselineNote.attachments)
         private set
 
+    var expiresAt by mutableLongStateOf(baselineNote.expiresAt)
+        private set
+
+    fun changeExpiry(deadline: Long) {
+        expiresAt = deadline.coerceAtLeast(0L)
+    }
+
     fun addImage(image: NoteAttachment) {
         require(attachments.size < NoteAttachment.MAX_COUNT)
         attachments = attachments + image
@@ -105,6 +112,7 @@ class NoteEditorState(
             isLocked != baselineNote.isLocked ||
             tags != baselineNote.tags ||
             attachments != baselineNote.attachments ||
+            expiresAt != baselineNote.expiresAt ||
             isChecklist != baselineNote.isChecklist ||
             checklistItems != baselineNote.checklistItems
 
@@ -322,6 +330,7 @@ class NoteEditorState(
             isLocked = isLocked,
             tags = tags,
             attachments = attachments,
+            expiresAt = expiresAt,
             isChecklist = isChecklist,
             checklistItems = checklistItems,
             updatedAt = if (dirty) nowMs else baselineNote.updatedAt

@@ -56,7 +56,8 @@ data class SecureNote(
     val isTrashed: Boolean = false,
     val isLocked: Boolean = false,
     val trashedAt: Long = 0L,
-    val attachments: List<NoteAttachment> = emptyList()
+    val attachments: List<NoteAttachment> = emptyList(),
+    val expiresAt: Long = 0L
 ) {
     init {
         require(attachments.size <= NoteAttachment.MAX_COUNT) { "每篇记事最多添加 4 张图片" }
@@ -105,6 +106,7 @@ data class SecureNote(
             put("isTrashed", isTrashed)
             put("isLocked", isLocked)
             put("trashedAt", trashedAt)
+            if (expiresAt > 0) put("expiresAt", expiresAt)
             if (attachments.isNotEmpty()) put("attachments", NoteAttachment.serialize(attachments))
 
             val tagsArray = JSONArray()
@@ -196,7 +198,8 @@ data class SecureNote(
                 isTrashed = isTrashedFlag,
                 isLocked = json.optBoolean("isLocked", false),
                 trashedAt = resolvedTrashedAt,
-                attachments = NoteAttachment.parseList(json)
+                attachments = NoteAttachment.parseList(json),
+                expiresAt = json.optLong("expiresAt", 0L).coerceAtLeast(0L)
             )
         }
     }

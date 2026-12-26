@@ -28,6 +28,7 @@ import os
 import re
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -89,10 +90,15 @@ def _ensure_dir_0700(path: str) -> None:
         pass
 
 
-try:
+def prepare_storage() -> None:
+    """Check the configured service volume before announcing a healthy listener."""
+    if os.environ.get("ZT_REQUIRE_ADMISSION_KEY") == "1" and not RELAY_ADMISSION_KEY:
+        raise ValueError("ZT_RELAY_ADMISSION_KEY is required by this deployment")
     _ensure_dir_0700(STORAGE_DIR)
-except OSError:
-    pass
+    if os.name == "posix" and os.stat(STORAGE_DIR).st_mode & 0o777 != 0o700:
+        raise PermissionError("Storage directory must have mode 0700")
+    with tempfile.TemporaryFile(dir=STORAGE_DIR):
+        pass
 
 
 def _get_vault_lock(vault_key: str) -> threading.RLock:
@@ -1287,6 +1293,7 @@ class ThreadingBlindRelayServer(http.server.HTTPServer):
 
 if __name__ == "__main__":
     os.umask(0o077)
+    prepare_storage()
     server = ThreadingBlindRelayServer((BIND_HOST, PORT), BlindRelayHandler)
     print(
         f"ZeroTrust Blind Relay v4 running on {BIND_HOST}:{PORT} "

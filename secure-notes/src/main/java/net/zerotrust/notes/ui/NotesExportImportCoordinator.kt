@@ -5,9 +5,14 @@ import android.net.Uri
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import net.zerotrust.crypto.SecureBytes
+import net.zerotrust.crypto.VaultDocumentIo
+import net.zerotrust.notes.NoteExpiry
 import net.zerotrust.notes.NotesBackupKeyManager
 import net.zerotrust.notes.NotesVaultRepository
 import net.zerotrust.notes.SecureNote
+import net.zerotrust.notes.isExpired
 import net.zerotrust.notes.SyncManager
 import java.util.Arrays
 
@@ -18,27 +23,33 @@ import java.util.Arrays
 class NotesExportImportCoordinator(
     private val context: Context,
     private val repo: NotesVaultRepository,
-    private val keyManager: NotesBackupKeyManager
+    private val keyManager: NotesBackupKeyManager,
+    private val sessionCheck: () -> (() -> Boolean)
 ) {
     private val appContext = context.applicationContext
 
-    suspend fun buildFullBackupPayload(notesSnapshot: List<SecureNote>): Result<String> =
-        withContext(Dispatchers.Default) {
+    internal suspend fun buildFullBackupPayload(): Result<PreparedNotesBackup> {
+        val active = sessionCheck()
+        return withContext(Dispatchers.IO) {
             runCatching {
-                val keyChars = withContext(Dispatchers.IO) { keyManager.getFixedKeyChars() }
+                val current = repo.snapshotForTransfer()
+                check(active()) { "金库已锁定" }
+                val validUntil = NoteExpiry.earliest(current.notes)
+                val keyChars = keyManager.getFixedKeyChars()
                 try {
-                    val deleted = withContext(Dispatchers.IO) { repo.getDeletedNoteIds() }
-                    SyncManager.exportArmoredBackup(
+                    val armored = SyncManager.exportArmoredBackup(
                         deviceId = "${Build.MANUFACTURER}-${Build.MODEL}".take(48),
-                        notes = notesSnapshot,
-                        syncKeyChars = keyChars,
-                        deletedIds = deleted
+                        notes = current.notes, syncKeyChars = keyChars,
+                        deletedIds = current.deletedIds, expiredIds = current.expiredIds
                     )
+                    check(active() && validUntil !in 1..repo.clock()) { "金库已锁定或有记事到期，请重新导出" }
+                    PreparedNotesBackup(armored, validUntil)
                 } finally {
                     Arrays.fill(keyChars, '\u0000')
                 }
             }
         }
+    }
 
     suspend fun buildSingleNoteEncryptedPayload(
         note: SecureNote,
@@ -48,6 +59,7 @@ class NotesExportImportCoordinator(
         Arrays.fill(passphraseChars, '\u0000')
         try {
             runCatching {
+                check(!repo.isLocked() && !note.isExpired() && note.id !in repo.getExpiredNoteIds()) { "无法导出到期或已锁定的内容" }
                 SyncManager.exportSingleNoteEncrypted(
                     note = note,
                     passphraseChars = passCopy
@@ -58,42 +70,50 @@ class NotesExportImportCoordinator(
         }
     }
 
-    suspend fun writeUtf8ToUri(uri: Uri, textContent: String): Result<Unit> =
-        withContext(Dispatchers.IO) {
+    suspend fun writeUtf8ToUri(
+        uri: Uri, textContent: String, note: SecureNote? = null, validUntil: Long = note?.expiresAt ?: 0
+    ): Result<Unit> {
+        val active = sessionCheck()
+        return withContext(Dispatchers.IO) {
             runCatching {
-                val bytes = textContent.toByteArray(Charsets.UTF_8)
-                try {
-                    val out = appContext.contentResolver.openOutputStream(uri)
+                val ensureReady = {
+                    ensureActive()
+                    check(active() && validUntil !in 1..repo.clock()) { "记事已到期或金库已锁定" }
+                }
+                ensureReady()
+                check(note == null || note.id !in repo.getExpiredNoteIds()) { "记事已到期" }
+                SecureBytes.use(textContent.toByteArray(Charsets.UTF_8)) { bytes ->
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
                         ?: error("无法打开目标文件输出流")
-                    out.use { os ->
-                        os.write(bytes)
-                        os.flush()
-                    }
-                } finally {
-                    Arrays.fill(bytes, 0.toByte())
+                    out.use { VaultDocumentIo.write(it, bytes, ensureReady) }
                 }
             }
         }
-
-    suspend fun writeSingleNoteMarkdownToUri(uri: Uri, note: SecureNote): Result<Unit> {
-        val body = buildMarkdownExportText(note)
-        return writeUtf8ToUri(uri, body)
     }
 
-    suspend fun readUtf8FromUri(uri: Uri, maxBytes: Int = 16 * 1024 * 1024): Result<String> =
-        withContext(Dispatchers.IO) {
+    suspend fun writeSingleNoteMarkdownToUri(uri: Uri, note: SecureNote): Result<Unit> {
+        if (repo.isLocked() || note.isExpired() || note.id in repo.getExpiredNoteIds()) {
+            return Result.failure(IllegalStateException("无法导出到期或已锁定的内容"))
+        }
+        return writeUtf8ToUri(uri, buildMarkdownExportText(note), note)
+    }
+
+    suspend fun readUtf8FromUri(uri: Uri, maxBytes: Int = 16 * 1024 * 1024): Result<String> {
+        val active = sessionCheck()
+        return withContext(Dispatchers.IO) {
             runCatching {
-                val input = appContext.contentResolver.openInputStream(uri)
-                    ?: error("无法读取所选文件")
+                check(active())
+                val input = appContext.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
                 input.use { stream ->
-                    val raw = stream.readBytes()
-                    if (raw.size > maxBytes) {
-                        error("备份文件体积超过安全上限 (16 MB)")
+                    val bytes = VaultDocumentIo.read(stream, maxBytes) {
+                        ensureActive()
+                        check(active())
                     }
-                    String(raw, Charsets.UTF_8)
+                    SecureBytes.use(bytes) { it.decodeToString(throwOnInvalidSequence = true) }
                 }
             }
         }
+    }
 
     companion object {
         fun buildMarkdownExportText(note: SecureNote): String {

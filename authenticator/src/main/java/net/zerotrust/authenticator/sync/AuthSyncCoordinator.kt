@@ -2,6 +2,8 @@ package net.zerotrust.authenticator.sync
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.zerotrust.authenticator.AccountStorage
 import net.zerotrust.authenticator.BackupKeyManager
 import net.zerotrust.authenticator.CloudSyncManager
@@ -166,8 +168,8 @@ class AuthSyncCoordinator(
         }
     }
 
-    suspend fun syncNow(): SyncActionOutcome {
-        return when (val listResult = fetchVersionList(limit = 1)) {
+    suspend fun syncNow(): SyncActionOutcome = withContext(Dispatchers.Default) {
+        when (val listResult = fetchVersionList(limit = 1)) {
             is VersionedBlindRelaySync.VersionListResult.Failure -> {
                 SyncActionOutcome.Failure(listResult.error)
             }

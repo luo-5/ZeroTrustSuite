@@ -17,7 +17,6 @@ import net.zerotrust.crypto.VaultCorruptException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileNotFoundException
 import java.security.SecureRandom
 import java.util.Arrays
 import java.util.Base64
@@ -27,11 +26,12 @@ internal class NotesVaultDiskStore(
     private val hardwareDekFile: File,
     private val metaFile: File,
     private val bioTokenFile: File,
-    private val preOpSnapshotFile: File,
-    private val cipherBackend: NotesVaultRepository.VaultCipherBackend,
-    private val preferences: NotesPreferences,
-    private val preOpSnapshotStore: PreOpSnapshotStore? = null,
-    initiallyLocked: Boolean
+    val preOpSnapshotFile: File,
+    val cipherBackend: NotesVaultRepository.VaultCipherBackend,
+    val preferences: NotesPreferences,
+    val preOpSnapshotStore: PreOpSnapshotStore? = null,
+    initiallyLocked: Boolean,
+    val clock: () -> Long
 ) {
     val ioMutex = Mutex()
     val cacheLock = Any()
@@ -69,17 +69,10 @@ internal class NotesVaultDiskStore(
         }
     }
 
-    fun commitListLocked(list: List<SecureNote>, deleted: Set<String>): List<SecureNote> {
-        val clean = list.toList()
-        if (!persistVaultInternal(clean, deleted = deleted)) return synchronized(cacheLock) { cachedNotes.orEmpty() }
-        synchronized(cacheLock) {
-            if (isVaultLocked) return emptyList()
-            cachedNotes = clean
-            lastCorruptError = null
-            publishVaultError()
-        }
-        return clean
-    }
+    @Volatile var onMutation: () -> Unit = {}
+    @Volatile var onExpired: (Set<String>) -> Unit = {}
+    var pendingExpiry = emptySet<String>()
+    var needsMigration = false
 
     fun loadFromDiskInternal(): List<SecureNote> {
         if (!vaultFile.exists()) {
@@ -116,22 +109,14 @@ internal class NotesVaultDiskStore(
             val (bytes, migrated) = decryptVaultBytes(raw)
             decryptedBytes = bytes
             val parsed = parseNotesJsonArray(bytes)
-            val afterDemoClean = cleanLegacyDemos(parsed)
-            val trashPurge = NotesVaultRepository.purgeExpiredTrashedNotes(afterDemoClean)
-            if (trashPurge.purgedIds.isNotEmpty()) {
-                preferences.mergeDeletedNoteIds(trashPurge.purgedIds)
-            }
-            val cleaned = trashPurge.keptNotes.toList()
             synchronized(cacheLock) {
                 if (isVaultLocked) return emptyList()
                 lastCorruptError = null
-                cachedNotes = cleaned
+                cachedNotes = parsed
+                needsMigration = migrated
                 publishVaultError()
             }
-            if (migrated || afterDemoClean.size != parsed.size || trashPurge.purgedIds.isNotEmpty()) {
-                persistVaultInternal(cleaned)
-            }
-            cleaned
+            parsed
         } catch (e: VaultCorruptException) {
             synchronized(cacheLock) { lastCorruptError = e.message; publishVaultError() }
             emptyList()
@@ -164,13 +149,6 @@ internal class NotesVaultDiskStore(
         } finally {
             decryptedBytes?.let { Arrays.fill(it, 0.toByte()) }
         }
-    }
-
-    private fun cleanLegacyDemos(notes: List<SecureNote>): List<SecureNote> {
-        val demos = notes.filter { LegacyDemoCleaner.isBuiltInDemoNote(it) }
-        if (demos.isEmpty()) return notes
-        preferences.mergeDeletedNoteIds(demos.map { it.id })
-        return notes.filterNot { LegacyDemoCleaner.isBuiltInDemoNote(it) }
     }
 
     private fun decryptVaultBytes(raw: ByteArray): Pair<ByteArray, Boolean> {
@@ -287,13 +265,14 @@ internal class NotesVaultDiskStore(
         notes: List<SecureNote>,
         strong: Boolean = preferences.isStrongBiometricEnabled(),
         recovering: Boolean = false,
-        deleted: Set<String> = preferences.getDeletedNoteIds()
+        deleted: Set<String> = preferences.getDeletedNoteIds(),
+        expired: Set<String> = preferences.getExpiredNoteIds()
     ): Boolean {
         if (isVaultLocked) return false
         if (!recovering && lastCorruptError != null && notes.isEmpty()) return false
         var plainBytes: ByteArray? = null
         try {
-            plainBytes = NotesVaultEncoding.encode(notes, deleted, local = true)
+            plainBytes = NotesVaultEncoding.encode(notes, deleted, local = true, expiredIds = expired)
             val strongDek = synchronized(cacheLock) { sessionStrongDek }
             if (strong) {
                 if (strongDek == null || strongDek.isDestroyed) throw SecurityException("强认证会话已结束")
@@ -313,57 +292,6 @@ internal class NotesVaultDiskStore(
             return false
         } finally {
             plainBytes?.let { Arrays.fill(it, 0.toByte()) }
-        }
-    }
-
-    fun savePreOpSnapshotLocked(): Result<Unit> {
-        var plainBytes: ByteArray? = null
-        return try {
-            val current = synchronized(cacheLock) { cachedNotes } ?: loadFromDiskInternal()
-            plainBytes = NotesVaultEncoding.encode(current, preferences.getDeletedNoteIds(), forUndo = true)
-            if (preOpSnapshotStore != null) {
-                preOpSnapshotStore.saveSnapshot(plainBytes)
-            } else {
-                cipherBackend.writeVaultV2(preOpSnapshotFile, plainBytes, NotesVaultRepository.PRE_OP_SNAPSHOT_AAD)
-                Result.success(Unit)
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            plainBytes?.let { Arrays.fill(it, 0.toByte()) }
-        }
-    }
-
-    suspend fun restorePreOpSnapshot(): Result<Int> = withContext(Dispatchers.IO) {
-        ioMutex.withLock {
-            if (isVaultLocked) return@withLock Result.failure(SecurityException("金库已锁定"))
-            if (!hasPreOpSnapshot()) {
-                return@withLock Result.failure(FileNotFoundException("未找到可用的操作前加密快照"))
-            }
-            var plainBytes: ByteArray? = null
-            try {
-                val bytes = if (preOpSnapshotStore != null) {
-                    preOpSnapshotStore.restoreSnapshot().getOrThrow()
-                } else {
-                    cipherBackend.readVaultMigrating(preOpSnapshotFile, NotesVaultRepository.PRE_OP_SNAPSHOT_AAD).first
-                }
-                plainBytes = bytes
-                val unpacked = SyncManager.parseInnerVaultPayload(bytes)
-                check(persistVaultInternal(unpacked.notes, recovering = true, deleted = unpacked.deletedIds)) { "快照还原未写入磁盘" }
-                preferences.savePreSyncDeletedIdsSnapshot(unpacked.deletedIds)
-                preferences.restorePreSyncDeletedIdsSnapshot()
-                synchronized(cacheLock) {
-                    if (isVaultLocked) throw SecurityException("金库已锁定")
-                    cachedNotes = unpacked.notes
-                    lastCorruptError = null
-                    publishVaultError()
-                }
-                Result.success(unpacked.notes.size)
-            } catch (e: Exception) {
-                Result.failure(e)
-            } finally {
-                plainBytes?.let { Arrays.fill(it, 0.toByte()) }
-            }
         }
     }
 

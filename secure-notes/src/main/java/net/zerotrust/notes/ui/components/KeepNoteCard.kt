@@ -268,6 +268,7 @@ fun KeepNoteCard(
             }
         }
 
+        NoteExpiryChip(note.expiresAt, palette, hidden = isLockedHidden)
         if (!isLockedHidden && note.tags.isNotEmpty()) {
             Row(
                 modifier = Modifier

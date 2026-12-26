@@ -2,6 +2,7 @@ package net.zerotrust.notes.sync
 
 import net.zerotrust.notes.NotePrivacyPolicy
 import net.zerotrust.notes.SecureNote
+import net.zerotrust.notes.isExpired
 
 /** Local -> selected snapshot. No note or attachment objects survive in the preview. */
 object NotesVersionDiffCalculator {
@@ -17,8 +18,9 @@ object NotesVersionDiffCalculator {
         snapshot: List<SecureNote>,
         sessionUnlockedIds: Set<String> = emptySet()
     ): Summary {
-        val before = local.associateBy { it.id }
-        val after = snapshot.associateBy { it.id }
+        val now = System.currentTimeMillis()
+        val before = local.filterNot { it.isExpired(now) }.associateBy { it.id }
+        val after = snapshot.filterNot { it.isExpired(now) }.associateBy { it.id }
         val added = mutableListOf<Entry>()
         val removed = mutableListOf<Entry>()
         val modified = mutableListOf<Entry>()
@@ -50,6 +52,7 @@ object NotesVersionDiffCalculator {
                 add("图片变更  ${old?.attachments?.size ?: 0} → ${new?.attachments?.size ?: 0} 张")
             }
             if (old != null && new != null) {
+                if (old.expiresAt != new.expiresAt) add("定时销毁设置已变更")
                 if (old.isTrashed != new.isTrashed) add(if (new.isTrashed) "移入回收站" else "移出回收站")
                 if (old.isLocked != new.isLocked) add(if (new.isLocked) "开启私密锁" else "解除私密锁")
                 if (isEmpty()) add("标签、格式或其他属性变更")

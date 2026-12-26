@@ -211,13 +211,45 @@ def open_backup(data: bytes, secret: bytearray, namespace=None):
         wipe(key)
 
 
-def records(ns, clear):
+def _active_notes(rows, expired=()):
+    now = int(time.time() * 1000)
+    expired = set(expired)
+    live = []
+    for note in rows:
+        identifier = note.get("id", "")
+        require(isinstance(identifier, str))
+        if 0 < integer(note.get("expiresAt", 0), -(2**63)) <= now:
+            if identifier:
+                expired.add(identifier)
+        else:
+            live.append(note)
+    return [row for row in live if row.get("id", "") not in expired], expired
+
+
+def _visible_payload(ns, clear):
+    """Keep legacy byte-for-byte output when no timed note needs to be removed."""
     payload = _json(clear)
-    if isinstance(payload, dict):
-        payload = payload.get("accounts" if ns == "auth" else "notes")
-    require(isinstance(payload, list) and all(isinstance(row, dict) for row in payload),
+    field = "accounts" if ns == "auth" else "notes"
+    rows = payload.get(field) if isinstance(payload, dict) else payload
+    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows),
             "解密成功，但内容不是所选应用的金库")
-    return payload
+    if ns == "auth":
+        return rows, None
+    meta = payload if isinstance(payload, dict) else {}
+    removed, expired = meta.get("deleted_ids", []), meta.get("expired_ids", [])
+    for ids in (removed, expired):
+        require(isinstance(ids, list) and all(isinstance(value, str) for value in ids))
+    live, expired = _active_notes(rows, set(expired).intersection(removed))
+    if len(live) == len(rows):
+        return rows, None
+    if isinstance(payload, list):
+        return live, live
+    payload.update(notes=live, deleted_ids=sorted(set(removed) | expired), expired_ids=sorted(expired))
+    return live, payload
+
+
+def records(ns, clear):
+    return _visible_payload(ns, clear)[0]
 
 
 def _hmac(key, message, algorithm):
@@ -371,7 +403,8 @@ def export_markdown(rows, directory, include_locked=False):
     if include_locked:
         answer = input("将解锁的隐私内容写入明文文件。输入 EXPORT 继续：")
         require(answer.strip() == "EXPORT", "已取消明文导出")
-    chosen = [note for note in rows if include_locked or not note.get("isLocked", False)]
+    live, _ = _active_notes(rows)
+    chosen = [note for note in live if include_locked or not note.get("isLocked", False)]
     targets = [directory / f"note-{i:04d}.md" for i in range(1, len(chosen) + 1)]
     require(not any(p.exists() or p.is_symlink() for p in targets), "输出文件已存在，请选择新目录")
     for target, note in zip(targets, chosen):
@@ -455,10 +488,10 @@ def run(args):
         data = bounded_read(stream)
     ns = {"totp": "auth", "export-markdown": "notes"}.get(args.command, getattr(args, "namespace", None))
     if args.command == "decrypt-backup" and args.out:
-        print("即将导出完整明文金库，包含密钥或私密记事。请确认目录安全。", file=sys.stderr)
+        print("即将导出明文金库，可能包含密钥或私密记事。请确认目录安全。", file=sys.stderr)
     with prompt("同步密钥或独立口令：") as key, open_backup(data, key, ns) as (name, clear):
         wipe(key)
-        rows = records(name, clear)
+        rows, filtered = _visible_payload(name, clear)
         if args.command == "totp":
             show_totp(rows, args.watch)
         elif args.command == "export-markdown":
@@ -467,7 +500,16 @@ def run(args):
         else:
             print(f"已验证 {name} 备份，共 {len(rows)} 项")
             if args.out:
-                create_private(args.out / f"{name}.json", clear)
+                target = args.out / f"{name}.json"
+                if filtered is None:
+                    create_private(target, clear)
+                else:
+                    data = bytearray(json.dumps(filtered, ensure_ascii=False, separators=(",", ":")), "utf-8")
+                    try:
+                        create_private(target, data)
+                    finally:
+                        wipe(data)
+                    print("已跳过到期记事")
                 print("已保存明文 JSON")
 
 

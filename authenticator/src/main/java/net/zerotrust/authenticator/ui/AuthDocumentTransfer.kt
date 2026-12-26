@@ -95,10 +95,10 @@ internal class AuthDocumentTransfer(
             try {
                 withContext(Dispatchers.IO) {
                     resolver.openOutputStream(uri, "wt")?.use { output ->
-                        ensureActive()
-                        check(session.isActive(generation, storage::isLocked))
-                        output.write(payload)
-                        output.flush()
+                        net.zerotrust.crypto.VaultDocumentIo.write(output, payload) {
+                            ensureActive()
+                            check(session.isActive(generation, storage::isLocked))
+                        }
                     } ?: error("无法打开输出文件")
                 }
                 if (session.isActive(generation, storage::isLocked)) {

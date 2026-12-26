@@ -12,7 +12,7 @@ enum class SyncNamespace(
     SECURE_NOTES("secure-notes", "notes", "${BuildConfig.DEFAULT_RELAY_BASE_URL}/notes");
 
     companion object {
-        const val DEFAULT_USER_AGENT = "ZeroTrustSuite-Android/3.0.1"
+        const val DEFAULT_USER_AGENT = "ZeroTrustSuite-Android/3.1.0"
         const val KEY_CUSTOM_SERVER_URL = "custom_relay_server_url"
         const val HEADER_VAULT_ID = "X-ZT-Vault-Id"
         const val HEADER_AUTH_TOKEN = "X-ZT-Auth-Token"

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import hashlib
 import http.client
 from io import BytesIO, StringIO
@@ -243,6 +243,38 @@ class TestCommands(unittest.TestCase):
         self.assertIn("first\nsecond", markdown)
         title_line = next(line for line in markdown.splitlines() if line.startswith("title: "))
         self.assertEqual("恢复示例", json.loads(title_line[7:]))
+
+    def test_expiry_skips_duplicate_rows_and_filters_plaintext_outputs(self):
+        rows = [dict(id="expired", expiresAt=5000, content="temporary"),
+                dict(id="expired", content="old duplicate"), dict(id="live", expiresAt=5001, content="visible")]
+        clear = bytearray(json.dumps(dict(notes=rows, deleted_ids=["older"])), "utf-8")
+        try:
+            source = self.directory / "fixture"
+            source.write_bytes(b"mock")
+            with mock.patch.object(cli.time, "time", return_value=5), \
+                    mock.patch.object(cli, "open_backup", return_value=nullcontext(("notes", clear))):
+                self.assertEqual([rows[-1]], cli.records("notes", clear))
+                self.assertEqual(1, cli.export_markdown(rows, self.directory))
+                rc, out, err, _ = run_cli(["decrypt-backup", source, "--out", self.directory], NOTES_KEY)
+                self.assertEqual(0, rc)
+                self.assertNotIn("temporary", out + err)
+            saved = json.loads((self.directory / "notes.json").read_bytes())
+            self.assertEqual([rows[-1]], saved["notes"])
+            self.assertEqual(["expired", "older"], saved["deleted_ids"])
+            self.assertEqual(["expired"], saved["expired_ids"])
+            self.assertIn("visible", (self.directory / "note-0001.md").read_text(encoding="utf-8"))
+        finally:
+            cli.wipe(clear)
+
+    def test_legacy_array_expiry_and_declared_ids_apply_to_note_namespace_only(self):
+        with mock.patch.object(cli.time, "time", return_value=2):
+            old = [dict(id="n", expiresAt=2000)]
+            self.assertEqual(([], []), cli._visible_payload("notes", json.dumps(old)))
+            self.assertEqual((old, None), cli._visible_payload("auth", json.dumps(old)))
+            saved = dict(notes=[dict(id="n")], deleted_ids=["n"], expired_ids=["n"])
+            self.assertEqual([], cli.records("notes", json.dumps(saved)))
+            with self.assertRaises(cli.RecoveryError):
+                cli.records("notes", '[{"expiresAt":"unreadable"}]')
 
     def test_frontmatter_and_filenames_are_independent_of_untrusted_titles(self):
         title = "../name\n---\nextra"

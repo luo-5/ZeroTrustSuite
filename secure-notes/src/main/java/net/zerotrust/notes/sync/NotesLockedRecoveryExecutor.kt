@@ -19,7 +19,7 @@ internal object NotesLockedRecoveryExecutor {
             val unpacked = SyncManager.importArmoredBackupWithMetadata(rawJsonOrArmored, cleanKey)
             val recovered = repo.recoverVaultFromLockedState(
                 notes = unpacked.notes,
-                tombstones = unpacked.deletedIds
+                tombstones = unpacked.deletedIds, expiredIds = unpacked.expiredIds
             )
             Result.success(recovered)
         } catch (e: Exception) {
@@ -59,6 +59,7 @@ internal object NotesLockedRecoveryExecutor {
 
             var recoveredNotes: List<SecureNote>? = null
             val remoteDeletedIds = mutableSetOf<String>()
+            val remoteExpired = mutableSetOf<String>()
             val pullOutcome = versionedSync.pullLatestOrHistoricalVersions(
                 serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyClone,
@@ -69,6 +70,7 @@ internal object NotesLockedRecoveryExecutor {
             ) { decrypted ->
                 recoveredNotes = decrypted.snapshot.notes
                 remoteDeletedIds.addAll(decrypted.snapshot.deletedIds)
+                remoteExpired.addAll(decrypted.snapshot.expiredIds)
             }
 
             if (pullOutcome.blockedVersions.isNotEmpty()) {
@@ -87,7 +89,7 @@ internal object NotesLockedRecoveryExecutor {
             }
             val recovered = repo.recoverVaultFromLockedState(
                 notes = finalNotes,
-                tombstones = remoteDeletedIds
+                tombstones = remoteDeletedIds, expiredIds = remoteExpired
             )
             Result.success(recovered)
         } catch (e: Exception) {

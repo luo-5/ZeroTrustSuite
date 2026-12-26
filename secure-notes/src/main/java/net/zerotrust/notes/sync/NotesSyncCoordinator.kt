@@ -2,8 +2,12 @@ package net.zerotrust.notes.sync
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import net.zerotrust.notes.LegacyDemoCleaner
+import net.zerotrust.notes.NoteExpiry
+import net.zerotrust.notes.ElapsedTimer
 import net.zerotrust.notes.NotesBackupKeyManager
 import net.zerotrust.notes.NotesCloudSyncManager
 import net.zerotrust.notes.NotesVaultRepository
@@ -62,6 +66,7 @@ class NotesSyncCoordinator(
     }
 
     suspend fun fetchVersionList(limit: Int = 20): VersionedBlindRelaySync.VersionListResult {
+        repo.snapshotForTransfer()
         val keyChars = keyManager.getFixedKeyChars()
         var connection: RelayConnection? = null
         return try {
@@ -78,8 +83,8 @@ class NotesSyncCoordinator(
         }
     }
 
-    suspend fun syncNow(): NotesSyncActionOutcome {
-        return when (val listResult = fetchVersionList(limit = 1)) {
+    suspend fun syncNow(): NotesSyncActionOutcome = withContext(Dispatchers.Default) {
+        when (val listResult = fetchVersionList(limit = 1)) {
             is VersionedBlindRelaySync.VersionListResult.Failure -> {
                 NotesSyncActionOutcome.Failure(listResult.error)
             }
@@ -99,6 +104,7 @@ class NotesSyncCoordinator(
     }
 
     private suspend fun probeLegacySlotOrPushFirst(): NotesSyncActionOutcome {
+        repo.snapshotForTransfer()
         val keyChars = keyManager.getFixedKeyChars()
         val unpacked = try {
             relayProfiles.activeConnection().use { versionedSync.initialSnapshot(it, keyChars) }
@@ -109,6 +115,7 @@ class NotesSyncCoordinator(
             return commitRemoteMerge(
                 remoteNotes = unpacked.notes,
                 remoteDeletedIds = unpacked.deletedIds,
+                expiredIds = unpacked.expiredIds, elapsedTimers = unpacked.elapsedTimers,
                 sourceLabel = "云端迁移快照",
                 selectedVersionCount = 1,
                 offerDeletedRecovery = false,
@@ -116,13 +123,9 @@ class NotesSyncCoordinator(
                 noticeMessage = null
             )
         }
-        val snapshotToPush = repo.mutationMutex.withLock {
-            repo.loadNotes().filterNot { LegacyDemoCleaner.isBuiltInDemoNote(it) }
-        }
-        return pushSnapshotToCloud(snapshotToPush).fold(
+        return pushSnapshotToCloud().fold(
             onSuccess = { pushed ->
                 repo.mutationMutex.withLock {
-                    repo.saveSyncBaselineHashes(snapshotToPush)
                     NotesSyncActionOutcome.Completed(
                         message = "已首次加密上传至云端（版本 #${pushed.seq}）",
                         notes = repo.loadNotes()
@@ -167,6 +170,7 @@ class NotesSyncCoordinator(
         return commitRemoteMerge(
             remoteNotes = consolidated,
             remoteDeletedIds = batch.deleted,
+            expiredIds = batch.expired, elapsedTimers = batch.elapsed,
             sourceLabel = sourceLabel,
             selectedVersionCount = selectedVersions.size,
             offerDeletedRecovery = !pushAfterAutoMerge,
@@ -182,7 +186,9 @@ class NotesSyncCoordinator(
         selectedVersionCount: Int,
         offerDeletedRecovery: Boolean,
         pushAfterMerge: Boolean,
-        noticeMessage: String?
+        noticeMessage: String?,
+        expiredIds: Set<String> = emptySet(),
+        elapsedTimers: Map<String, ElapsedTimer> = emptyMap()
     ): NotesSyncActionOutcome {
         val remoteDemos = remoteNotes.filter { LegacyDemoCleaner.isBuiltInDemoNote(it) }.map { it.id }
         val cleanRemote = remoteNotes.filterNot { LegacyDemoCleaner.isBuiltInDemoNote(it) }
@@ -195,7 +201,7 @@ class NotesSyncCoordinator(
             sourceLabel = sourceLabel,
             selectedVersionCount = selectedVersionCount,
             offerDeletedRecovery = offerDeletedRecovery,
-            commitSyncMetaImmediately = !pushAfterMerge
+            commitSyncMetaImmediately = !pushAfterMerge, expiredIds = expiredIds, elapsedTimers = elapsedTimers
         )
 
         return when (mergeCommit) {
@@ -206,11 +212,8 @@ class NotesSyncCoordinator(
             is NotesBackupImportProcessor.MergeCommitStage.Merged -> {
                 var failed = false
                 val pushSuffix = if (pushAfterMerge) {
-                    pushSnapshotToCloud(mergeCommit.plan.mergedNotes, mergeCommit.allDeleted).fold(
+                    pushSnapshotToCloud().fold(
                         onSuccess = { pushed ->
-                            repo.mutationMutex.withLock {
-                                repo.saveSyncBaselineHashes(mergeCommit.plan.mergedNotes)
-                            }
                             "，已同步新版本 #${pushed.seq}"
                         },
                         onFailure = { err -> failed = true; "（本地已安全合并，但云端回写失败: ${err.message}）" }
@@ -241,24 +244,28 @@ class NotesSyncCoordinator(
         return repo.mutationMutex.withLock {
             check(!repo.isLocked())
             repo.savePreOpSnapshot().getOrThrow()
-            val effectiveDeleted = (repo.getDeletedNoteIds() + session.remoteDeletedIds) - restoreNoteIds
             val latestLocal = repo.loadNotes()
+            val expired = repo.getExpiredNoteIds() + session.expiredIds + NoteExpiry.dueIds(session.remoteNotes, repo.clock())
+            val allowed = session.deletedCandidates.mapTo(hashSetOf()) { it.id } - expired
+            val restoreIds = restoreNoteIds.intersect(allowed)
+            val effectiveDeleted = (repo.getDeletedNoteIds() + session.remoteDeletedIds + expired) - restoreIds
             val plan = NotesMergePlanner.planMerge(
                 localNotes = latestLocal,
                 remoteNotes = session.remoteNotes,
                 deletedIds = effectiveDeleted,
                 baselineHashes = repo.getSyncBaselineHashes(),
-                preserveDeletedEdits = false
+                preserveDeletedEdits = false, expiredIds = expired, currentTimeMs = repo.clock()
             )
-            repo.saveNotes(plan.mergedNotes, effectiveDeleted)
+            repo.saveNotes(plan.mergedNotes, effectiveDeleted, expiredIds = plan.expiredIds)
             check(!repo.isLocked() && repo.getLastVaultError() == null)
             repo.mergeDeletedNoteIds(effectiveDeleted)
-            repo.removeDeletedNoteIds(restoreNoteIds)
-            repo.saveSyncBaselineHashes(plan.mergedNotes)
+            repo.removeDeletedNoteIds(restoreIds)
+            val current = repo.loadNotes()
+            repo.saveSyncBaselineHashes(current)
             repo.preferences.setLastCloudSyncMs(System.currentTimeMillis())
             NotesSyncActionOutcome.Completed(
-                message = "已恢复 ${session.selectedVersionCount} 个快照（找回 ${restoreNoteIds.size} 篇曾删记事），共 ${plan.mergedNotes.size} 篇",
-                notes = plan.mergedNotes,
+                message = "已恢复 ${session.selectedVersionCount} 个快照（找回 ${restoreIds.size} 篇曾删记事），共 ${current.size} 篇",
+                notes = current,
                 conflictedCount = plan.conflictedCount
             )
         }
@@ -290,17 +297,15 @@ class NotesSyncCoordinator(
             syncKeyChars = syncKeyChars
         )
 
-    private suspend fun pushSnapshotToCloud(
-        notes: List<SecureNote>,
-        deletedIds: Set<String> = repo.getDeletedNoteIds()
-    ): Result<VersionedBlindRelaySync.VersionPushResult.Success> {
-        check(!repo.isLocked() && repo.getLastVaultError() == null)
+    private suspend fun pushSnapshotToCloud(): Result<VersionedBlindRelaySync.VersionPushResult.Success> {
+        val snapshot = repo.snapshotForTransfer()
         val keyChars = keyManager.getFixedKeyChars()
         var connection: RelayConnection? = null
         return try {
             val relay = relayProfiles.activeConnection().also { connection = it }
-            val cleanNotes = notes.filterNot { LegacyDemoCleaner.isBuiltInDemoNote(it) }
-            val plainBytes = SyncManager.serializeInnerVaultPayload(cleanNotes, deletedIds)
+            val plainBytes = SyncManager.serializeInnerVaultPayload(
+                snapshot.notes, snapshot.deletedIds, snapshot.expiredIds
+            )
             try {
                 when (
                     val res = versionedSync.pushNewVersion(
@@ -312,7 +317,11 @@ class NotesSyncCoordinator(
                     )
                 ) {
                     is VersionedBlindRelaySync.VersionPushResult.Success -> {
-                        repo.preferences.setLastCloudSyncMs(res.serverTime)
+                        repo.mutationMutex.withLock {
+                            check(!repo.isLocked())
+                            repo.saveSyncBaselineHashes(snapshot.notes)
+                            repo.preferences.setLastCloudSyncMs(res.serverTime)
+                        }
                         Result.success(res)
                     }
                     is VersionedBlindRelaySync.VersionPushResult.Failure -> {

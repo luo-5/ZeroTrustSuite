@@ -7,7 +7,8 @@ data class DeletedNotesRecoverySession(
     val remoteNotes: List<SecureNote>,
     val remoteDeletedIds: Set<String>,
     val deletedCandidates: List<SecureNote>,
-    val selectedVersionCount: Int
+    val selectedVersionCount: Int,
+    val expiredIds: Set<String> = emptySet()
 )
 
 sealed interface NotesSyncActionOutcome {

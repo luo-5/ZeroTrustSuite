@@ -25,7 +25,7 @@ import java.util.Base64
  */
 class NoteEditorAndSyncConcurrencyTest {
 
-    private class MemoryVaultBackend : NotesVaultRepository.VaultCipherBackend {
+    internal class MemoryVaultBackend : NotesVaultRepository.VaultCipherBackend {
         override fun readVaultMigrating(file: File, purposeAad: ByteArray): Pair<ByteArray, Boolean> {
             val obj = JSONObject(String(file.readBytes(), Charsets.UTF_8))
             return Base64.getDecoder().decode(obj.getString("data")) to false
@@ -43,7 +43,7 @@ class NoteEditorAndSyncConcurrencyTest {
             writeVaultV2(file, plainBytes, purposeAad)
     }
 
-    private class MapPrefs : SharedPreferences {
+    internal class MapPrefs : SharedPreferences {
         private val map = LinkedHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map.toMutableMap()
         override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
@@ -290,7 +290,7 @@ class NoteEditorAndSyncConcurrencyTest {
         val first = CharArray(8) { 'a' }
         val second = CharArray(8) { 'b' }
         val note = SecureNote(title = "sample", content = "example")
-        buffer.setFullBackupPayload("backup")
+        buffer.setFullBackupPayload(net.zerotrust.notes.ui.PreparedNotesBackup("backup"))
         buffer.setMarkdownExportNote(note)
         buffer.setZtnoteExportTarget(note, first)
         buffer.setZtnoteExportTarget(note, second)

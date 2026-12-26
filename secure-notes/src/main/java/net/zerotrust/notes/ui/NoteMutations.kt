@@ -23,6 +23,7 @@ internal suspend fun NotesVaultRepository.writeNotes(
 
 internal suspend fun NotesVaultRepository.writeEditorSnapshot(snapshot: SecureNote): NoteWrite {
     val current = loadNotes().toMutableList()
+    if (snapshot.id in getExpiredNoteIds()) return NoteWrite(current, "记事已到期")
     val index = current.indexOfFirst { it.id == snapshot.id }
     if (snapshot.isEffectivelyBlank()) {
         if (index < 0) return NoteWrite(current, null)
@@ -35,6 +36,6 @@ internal suspend fun NotesVaultRepository.checkImageBudget(snapshot: SecureNote)
     mutationMutex.withLock {
         check(!isLocked()) { "金库已锁定" }
         val next = loadNotes().filterNot { it.id == snapshot.id } + snapshot
-        NotesVaultEncoding.requireFits(next, getDeletedNoteIds())
+        NotesVaultEncoding.requireFits(next, getDeletedNoteIds(), getExpiredNoteIds())
     }
 }

@@ -1,5 +1,8 @@
 package net.zerotrust.notes.sync
 
+import net.zerotrust.notes.ElapsedTimer
+import net.zerotrust.notes.isExpired
+import net.zerotrust.notes.NoteExpiry
 import net.zerotrust.notes.SecureNote
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -30,7 +33,8 @@ object NotesMergePlanner {
         val updatedFromCloudCount: Int,
         val unchangedCount: Int,
         val conflictedCount: Int,
-        val forkedNotes: List<SecureNote>
+        val forkedNotes: List<SecureNote>,
+        val expiredIds: Set<String> = emptySet()
     )
 
     /**
@@ -84,6 +88,10 @@ object NotesMergePlanner {
             updateInt(note.attachments.size)
             for (image in note.attachments) updateStr(image.sha256)
         }
+        if (note.expiresAt > 0) {
+            updateStr("expiresAt")
+            updateStr(note.expiresAt.toString())
+        }
         return net.zerotrust.crypto.SecureBytes.use(md.digest()) { bytes ->
             bytes.joinToString("") { "%02x".format(it) }
         }
@@ -93,6 +101,7 @@ object NotesMergePlanner {
      * 判断两篇笔记在内容、待办清单、标签与状态等属性上是否深度等价
      */
     fun isContentEquivalent(a: SecureNote, b: SecureNote): Boolean {
+        if (a.expiresAt != b.expiresAt) return false
         if (a.title.trim() != b.title.trim()) return false
         if (a.content.trim() != b.content.trim()) return false
         if (a.isChecklist != b.isChecklist) return false
@@ -156,10 +165,16 @@ object NotesMergePlanner {
         deletedIds: Set<String> = emptySet(),
         currentTimeMs: Long = System.currentTimeMillis(),
         baselineHashes: Map<String, String> = emptyMap(),
-        preserveDeletedEdits: Boolean = true
+        preserveDeletedEdits: Boolean = true,
+        expiredIds: Set<String> = emptySet()
     ): LocalMergePlanResult {
-        val validLocal = localNotes.filter { !it.isEffectivelyBlank() && it.id !in deletedIds }
-        val validRemote = remoteNotes.filter { !it.isEffectivelyBlank() && it.id !in deletedIds }
+        val elapsed = remoteNotes.asSequence().filter { it.isExpired(currentTimeMs) }
+            .associate { it.id to ElapsedTimer(it.updatedAt, it.expiresAt) }
+        val expired = expiredIds + NoteExpiry.dueIds(localNotes, currentTimeMs) +
+            (elapsed.keys - NoteExpiry.superseded(elapsed, localNotes))
+        val removed = deletedIds + expired
+        val validLocal = localNotes.filter { !it.isEffectivelyBlank() && it.id !in removed }
+        val validRemote = remoteNotes.filter { !it.isExpired(currentTimeMs) && !it.isEffectivelyBlank() && it.id !in removed }
 
         val localMap = validLocal.associateBy { it.id }
         val remoteMap = validRemote.associateBy { it.id }
@@ -199,6 +214,18 @@ object NotesMergePlanner {
                     // 三方合并判定：仅本地修改、云端仍与基线一致 -> 直接保留本地修改，无冲突
                     mergedMap[local.id] = local
                     unchangedCount++
+                } else if (local.expiresAt != remote.expiresAt &&
+                    isContentEquivalent(local.copy(expiresAt = remote.expiresAt), remote)) {
+                    // Changing just the deadline must never fork an untimed copy of the same secret.
+                    val winner = when {
+                        local.updatedAt != remote.updatedAt -> if (local.updatedAt > remote.updatedAt) local else remote
+                        local.expiresAt == 0L -> remote
+                        remote.expiresAt == 0L -> local
+                        local.expiresAt < remote.expiresAt -> local
+                        else -> remote
+                    }
+                    mergedMap[local.id] = winner
+                    if (winner === remote) updatedCount++ else unchangedCount++
                 } else {
                     // 真正双端并发修改冲突（或无基线可追溯）：严守 0% 数据丢失原则
                     // 保留本地修改，同时将云端版本分叉为带时间戳的副本
@@ -234,12 +261,12 @@ object NotesMergePlanner {
         // 派生出的 ID 在两端和重试时一致，显式跳过的历史记录不参与恢复。
         if (preserveDeletedEdits && deletedIds.isNotEmpty()) {
             for (note in localNotes + remoteNotes) {
-                if (note.id !in deletedIds || note.isEffectivelyBlank() || note.isTrashed) continue
+                if (note.isExpired(currentTimeMs) || note.id in expired || note.id !in deletedIds || note.isEffectivelyBlank() || note.isTrashed) continue
                 val baseline = baselineHashes[note.id] ?: continue
                 val hash = computeContentHash(note)
                 if (hash == baseline) continue
                 val forkId = UUID.nameUUIDFromBytes("deleted-edit:${note.id}:$hash".toByteArray()).toString()
-                if (forkId in deletedIds || forkId in mergedMap) continue
+                if (forkId in removed || forkId in mergedMap) continue
                 val copy = note.copy(id = forkId, tags = (note.tags + "冲突副本").distinct())
                 mergedMap[forkId] = copy
                 forkedList.add(copy)
@@ -259,7 +286,8 @@ object NotesMergePlanner {
             updatedFromCloudCount = updatedCount,
             unchangedCount = unchangedCount,
             conflictedCount = conflictedCount,
-            forkedNotes = forkedList
+            forkedNotes = forkedList,
+            expiredIds = expired
         )
     }
 }

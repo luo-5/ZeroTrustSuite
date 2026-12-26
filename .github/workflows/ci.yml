@@ -81,6 +81,10 @@ jobs:
           python-version: "3.12"
       - name: Run Python server unit tests
         run: python3 -m unittest discover -s server -v
+      - name: Validate deployment configuration without starting services
+        run: |
+          ZT_RELAY_ADMISSION_KEY="$(openssl rand -hex 32)" docker compose -f server/deploy/docker-compose.yml config --quiet
+          systemd-analyze verify server/deploy/zerotrust-relay.service
       - name: Install offline recovery dependencies
         run: python3 -m pip install -r tools/requirements.txt
       - name: Check Android compatibility and loopback recovery

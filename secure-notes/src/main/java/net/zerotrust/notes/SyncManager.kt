@@ -38,20 +38,28 @@ object SyncManager {
 
     data class UnpackedVaultData(
         val notes: List<SecureNote>,
-        val deletedIds: Set<String>
+        val deletedIds: Set<String>,
+        val expiredIds: Set<String> = emptySet(),
+        val elapsedTimers: Map<String, ElapsedTimer> = emptyMap()
     )
 
     fun serializeInnerVaultPayload(
         notes: List<SecureNote>,
-        deletedIds: Set<String> = emptySet()
-    ): ByteArray = NotesVaultEncoding.encode(notes, deletedIds)
+        deletedIds: Set<String> = emptySet(),
+        expiredIds: Set<String> = emptySet()
+    ): ByteArray = NotesVaultEncoding.encode(notes, deletedIds, expiredIds = expiredIds)
 
-    fun parseInnerVaultPayload(plainBytes: ByteArray): UnpackedVaultData {
+    fun parseInnerVaultPayload(
+        plainBytes: ByteArray,
+        nowMs: Long = System.currentTimeMillis()
+    ): UnpackedVaultData {
         val text = String(plainBytes, Charsets.UTF_8).trim()
         if (text.isEmpty()) return UnpackedVaultData(emptyList(), emptySet())
 
         val notesArray: JSONArray
         val deletedSet = LinkedHashSet<String>()
+        val expired = LinkedHashSet<String>()
+        val elapsed = linkedMapOf<String, ElapsedTimer>()
         if (text.startsWith("{")) {
             val rootObj = JSONObject(text)
             notesArray = rootObj.optJSONArray("notes") ?: JSONArray()
@@ -62,6 +70,12 @@ object SyncManager {
                     if (id.isNotBlank()) deletedSet.add(id)
                 }
             }
+            rootObj.optJSONArray("expired_ids")?.let { reasons ->
+                for (i in 0 until reasons.length()) {
+                    val id = reasons.optString(i)
+                    if (id in deletedSet) expired.add(id)
+                }
+            }
         } else {
             notesArray = JSONArray(text)
         }
@@ -69,11 +83,15 @@ object SyncManager {
         val list = ArrayList<SecureNote>(notesArray.length())
         for (i in 0 until notesArray.length()) {
             val note = SecureNote.fromJson(notesArray.getJSONObject(i))
-            if (!note.isEffectivelyBlank() && note.id !in deletedSet) {
+            if (note.isExpired(nowMs)) {
+                if (note.id !in deletedSet) elapsed[note.id] = ElapsedTimer(note.updatedAt, note.expiresAt)
+                expired.add(note.id)
+                deletedSet.add(note.id)
+            } else if (!note.isEffectivelyBlank() && note.id !in deletedSet) {
                 list.add(note)
             }
         }
-        return UnpackedVaultData(list, deletedSet)
+        return UnpackedVaultData(list.filterNot { it.id in expired }, deletedSet, expired, elapsed)
     }
 
     fun sealEnvelopeV3(
@@ -84,9 +102,10 @@ object SyncManager {
         seq: Long = 1L,
         prevHash: String = ZeroTrustEnvelopeV3.GENESIS_PREV_HASH,
         timestamp: Long = System.currentTimeMillis(),
-        kdfParams: ZeroTrustEnvelopeV3.KdfParams = ZeroTrustEnvelopeV3.KdfParams()
+        kdfParams: ZeroTrustEnvelopeV3.KdfParams = ZeroTrustEnvelopeV3.KdfParams(),
+        expiredIds: Set<String> = emptySet()
     ): String {
-        val plainBytes = serializeInnerVaultPayload(notes, deletedIds)
+        val plainBytes = serializeInnerVaultPayload(notes, deletedIds, expiredIds)
         return try {
             ZeroTrustEnvelopeV3.seal(
                 plainBytes = plainBytes,
@@ -108,9 +127,10 @@ object SyncManager {
         notes: List<SecureNote>,
         syncKeyChars: CharArray,
         deletedIds: Set<String> = emptySet(),
-        kdfParams: ZeroTrustEnvelopeV3.KdfParams = ZeroTrustEnvelopeV3.KdfParams()
+        kdfParams: ZeroTrustEnvelopeV3.KdfParams = ZeroTrustEnvelopeV3.KdfParams(),
+        expiredIds: Set<String> = emptySet()
     ): String {
-        val plainBytes = serializeInnerVaultPayload(notes, deletedIds)
+        val plainBytes = serializeInnerVaultPayload(notes, deletedIds, expiredIds)
         return try {
             ZeroTrustEnvelopeV3.sealArmored(
                 plainBytes = plainBytes,
@@ -144,6 +164,7 @@ object SyncManager {
         deviceId: String = "ZeroTrustNotes-Single",
         kdfParams: ZeroTrustEnvelopeV3.KdfParams = ZeroTrustEnvelopeV3.KdfParams()
     ): String {
+        require(!note.isExpired()) { "这篇记事已到期" }
         return exportArmoredBackup(
             deviceId = deviceId,
             notes = listOf(note),
@@ -204,10 +225,12 @@ object SyncManager {
         deletedIds: Set<String> = emptySet()
     ): List<SecureNote> {
         val noteMap = LinkedHashMap<String, SecureNote>()
-        localNotes.filter { !it.isEffectivelyBlank() && it.id !in deletedIds }
+        val now = System.currentTimeMillis()
+        val removed = deletedIds + NoteExpiry.dueIds(localNotes, now) + NoteExpiry.dueIds(remoteNotes, now)
+        localNotes.filter { !it.isEffectivelyBlank() && it.id !in removed }
             .forEach { noteMap[it.id] = it }
 
-        remoteNotes.filter { !it.isEffectivelyBlank() && it.id !in deletedIds }
+        remoteNotes.filter { !it.isEffectivelyBlank() && it.id !in removed }
             .forEach { remote ->
                 val existing = noteMap[remote.id]
                 if (existing == null || remote.updatedAt > existing.updatedAt) {

@@ -82,6 +82,10 @@ enum class ReAuthAction(
         promptTitle = "验证身份以恢复金库",
         promptSubtitle = "恢复或合并可能覆盖本机数据，请先完成身份验证"
     ),
+    CHANGE_NOTE_EXPIRY(
+        promptTitle = "验证身份以更改定时销毁设置",
+        promptSubtitle = "到期记事将永久移除，不进入回收站。已导出的副本不会自动清除"
+    ),
     PERMANENT_DELETE(
         promptTitle = "验证身份以永久删除",
         promptSubtitle = "此操作不可撤销，请确认后继续"

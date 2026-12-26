@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,11 +31,19 @@ import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import net.zerotrust.notes.NoteExpiry
+import net.zerotrust.notes.NoteExpiryPreset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -81,12 +91,13 @@ internal fun EditorTagsRow(editorState: NoteEditorState, palette: KeepSemanticPa
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun EditorMoreActionsSheet(
     editorState: NoteEditorState,
     palette: KeepSemanticPalette,
     onDismiss: () -> Unit,
+    onChangeExpiry: (NoteExpiryPreset) -> Unit,
     onToggleArchive: () -> Unit,
     onMoveToTrash: () -> Unit,
     onDuplicate: () -> Unit,
@@ -96,6 +107,7 @@ internal fun EditorMoreActionsSheet(
     onExportZtnote: () -> Unit,
     onOpenLabels: () -> Unit
 ) {
+    var showPresets by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = palette.surface) {
         HardenSensitiveWindow()
@@ -112,6 +124,31 @@ internal fun EditorMoreActionsSheet(
                 subtitle = if (editorState.isArchived) "移回主记事列表" else "从主页收起并归入归档区",
                 onClick = { onDismiss(); onToggleArchive() }
             )
+            KeepSheetOptionItem(
+                icon = Icons.Rounded.Timer,
+                title = "定时自动销毁",
+                subtitle = NoteExpiry.label(editorState.expiresAt, System.currentTimeMillis()) ?: "永不",
+                onClick = { showPresets = !showPresets }
+            )
+            if (showPresets) {
+                Text(
+                    "从验证通过时起计时。到期永久移除，不进入回收站。已有备份和导出的文件仍会保留。",
+                    color = palette.textSecondary, fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    NoteExpiryPreset.entries.forEach { preset ->
+                        AssistChip(
+                            onClick = { onDismiss(); onChangeExpiry(preset) },
+                            enabled = preset != NoteExpiryPreset.NEVER || editorState.expiresAt > 0,
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+            }
             KeepSheetOptionItem(
                 icon = Icons.Rounded.Delete,
                 title = "删除",

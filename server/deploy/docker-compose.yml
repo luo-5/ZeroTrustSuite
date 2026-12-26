@@ -1,0 +1,24 @@
+name: zerotrust-relay
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      ZT_STORAGE_DIR: /var/lib/zerotrust-relay
+      ZT_RELAY_ADMISSION_KEY: "${ZT_RELAY_ADMISSION_KEY:?Set ZT_RELAY_ADMISSION_KEY in the private env file}"
+      ZT_TRUSTED_PROXIES: "${ZT_TRUSTED_PROXIES:-127.0.0.1,::1}"
+      ZT_MAX_VAULTS: "${ZT_MAX_VAULTS:-200}"
+      ZT_MAX_VAULT_BYTES: "${ZT_MAX_VAULT_BYTES:-134217728}"
+    volumes:
+      - relay-data:/var/lib/zerotrust-relay
+volumes:
+  relay-data:

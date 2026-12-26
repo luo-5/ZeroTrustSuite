@@ -143,7 +143,8 @@ fun KeepNoteEditorScreen(
         editorState.isArchived,
         editorState.isLocked,
         editorState.tags,
-        editorState.attachments
+        editorState.attachments,
+        editorState.expiresAt
     ) {
         if (hasExited) return@LaunchedEffect
         val dirty = editorState.hasUnsavedChanges
@@ -248,6 +249,7 @@ fun KeepNoteEditorScreen(
         ) {
             saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (!editorState.isLocked || privateAccess) {
+                net.zerotrust.notes.ui.components.NoteExpiryChip(editorState.expiresAt, palette)
                 net.zerotrust.notes.ui.editor.EditorAttachments(editorState, checkImageBudget) { id ->
                     onRequestPrivacyReAuth(ReAuthAction.PERMANENT_DELETE) { editorState.removeImage(id) }
                 }
@@ -338,6 +340,11 @@ fun KeepNoteEditorScreen(
             editorState = editorState,
             palette = palette,
             onDismiss = { showMoreActionsSheet = false },
+            onChangeExpiry = { preset ->
+                onRequestPrivacyReAuth(ReAuthAction.CHANGE_NOTE_EXPIRY) {
+                    editorState.changeExpiry(preset.deadline(System.currentTimeMillis()))
+                }
+            },
             onToggleArchive = {
                 editorState.toggleArchived()
                 Toast.makeText(context, if (editorState.isArchived) "已归档" else "已取消归档", Toast.LENGTH_SHORT).show()
@@ -369,7 +376,7 @@ fun KeepNoteEditorScreen(
             },
             onExportZtnote = {
                 val snap = editorState.buildSnapshot()
-                runExportProtected { onRequestZtnoteExport(snap) }
+                onRequestPrivacyReAuth(ReAuthAction.EXPORT_ENCRYPTED_BACKUP) { onRequestZtnoteExport(snap) }
             },
             onOpenLabels = { showColorAndLabelSheet = true }
         )

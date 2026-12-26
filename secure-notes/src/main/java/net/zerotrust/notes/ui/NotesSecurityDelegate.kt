@@ -86,10 +86,7 @@ internal class NotesSecurityDelegate(
             try {
                 repo.mutationMutex.withLock {
                     if (repo.isLocked()) return@withLock
-                    val current = repo.loadNotes().toMutableList()
-                    val idx = current.indexOfFirst { it.id == activeDirtyDraft.id }
-                    if (idx >= 0) current[idx] = activeDirtyDraft else current.add(0, activeDirtyDraft)
-                    repo.saveNotes(current)
+                    repo.writeEditorSnapshot(activeDirtyDraft)
                 }
             } finally {
                 repo.lockVault()

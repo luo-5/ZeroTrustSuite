@@ -200,8 +200,16 @@ internal class AuthViewModelSyncDelegate(
             try {
                 uiState.update { it.withSyncBusy(true, "正在离线读取文件…").copy(migrationError = null) }
                 withContext(Dispatchers.IO) {
-                    loaded = if (open != null) open()?.use(AuthTransferBuffer::readDocument)
-                    else transfers.copyEncryptedImport()
+                    if (open == null) {
+                        loaded = transfers.copyEncryptedImport()
+                    } else {
+                        open()?.use { stream ->
+                            loaded = AuthTransferBuffer.readDocument(stream) {
+                                ensureActive()
+                                check(sessionGuard.isActive(gen, storage::isLocked))
+                            }
+                        }
+                    }
                 }
                 val bytes = checkNotNull(loaded)
                 val doc = withContext(Dispatchers.Default) { TokenMigration.decode(bytes, password) }

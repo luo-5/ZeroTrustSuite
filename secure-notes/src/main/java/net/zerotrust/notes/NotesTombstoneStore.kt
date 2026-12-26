@@ -27,15 +27,23 @@ internal class NotesTombstoneStore(
         }
     }
 
-    private fun persistTombstones(ids: Set<String>, timestamps: Map<String, Long>, commitSync: Boolean = false) {
+    private fun expiryMarkers(): Set<String> = prefs.getStringSet(KEY_EXPIRED_IDS, emptySet()).orEmpty()
+
+    private fun persistTombstones(
+        ids: Set<String>, timestamps: Map<String, Long>, commitSync: Boolean = false,
+        expired: Set<String> = expiryMarkers()
+    ) {
         val tsObj = JSONObject()
         for (id in ids) {
             timestamps[id]?.let { if (it > 0L) tsObj.put(id, it) }
         }
         val editor = prefs.edit()
             .putStringSet(KEY_DELETED_IDS, ids.toSet())
+            .putStringSet(KEY_EXPIRED_IDS, expired.intersect(ids))
             .putString(KEY_DELETED_TIMESTAMPS, tsObj.toString())
-        if (commitSync) editor.commit() else editor.apply()
+        if (commitSync) {
+            check(editor.commit()) { "删除标记未写入磁盘" }
+        } else editor.apply()
     }
 
     @Synchronized
@@ -104,6 +112,20 @@ internal class NotesTombstoneStore(
     }
 
     @Synchronized
+    fun getExpiredNoteIds(): Set<String> = expiryMarkers().intersect(getDeletedNoteIds())
+
+    @Synchronized
+    fun recordExpiredNoteIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val all = getDeletedNoteIds() + ids
+        val times = readTombstoneTimestampMap()
+        ids.forEach { times[it] = now }
+        persistTombstones(all, times, commitSync = true, expired = expiryMarkers() + ids)
+        if (all.size > NotesPreferences.MAX_TOMBSTONE_COUNT) pruneExpiredDeletedIds(now)
+    }
+
+    @Synchronized
     fun recordDeletedNoteId(id: String, deletedAtMs: Long = System.currentTimeMillis()) {
         if (id.isBlank()) return
         val currentIds = getDeletedNoteIds(deletedAtMs).toMutableSet()
@@ -136,7 +158,7 @@ internal class NotesTombstoneStore(
     @Synchronized
     fun removeDeletedNoteIds(ids: Collection<String>) {
         if (ids.isEmpty()) return
-        val toRemove = ids.toSet()
+        val toRemove = ids.toSet() - expiryMarkers()
         val currentIds = (prefs.getStringSet(KEY_DELETED_IDS, emptySet()) ?: emptySet()).toMutableSet()
         val timestamps = readTombstoneTimestampMap()
         val removedFromSet = currentIds.removeAll(toRemove)
@@ -157,7 +179,7 @@ internal class NotesTombstoneStore(
     @Synchronized
     fun restorePreSyncDeletedIdsSnapshot(): Boolean {
         if (!prefs.getBoolean(KEY_HAS_PRE_SYNC_DELETED, false)) return false
-        val saved = prefs.getStringSet(KEY_PRE_SYNC_DELETED_IDS, emptySet())?.toSet() ?: emptySet()
+        val saved = prefs.getStringSet(KEY_PRE_SYNC_DELETED_IDS, emptySet()).orEmpty() + getExpiredNoteIds()
         val now = System.currentTimeMillis()
         val timestamps = readTombstoneTimestampMap()
         timestamps.keys.retainAll(saved)
@@ -196,6 +218,7 @@ internal class NotesTombstoneStore(
     }
 
     companion object {
+        private const val KEY_EXPIRED_IDS = "expired_note_ids"
         private const val KEY_DELETED_IDS = "deleted_ids"
         private const val KEY_DELETED_TIMESTAMPS = "deleted_ids_timestamps_json"
         private const val KEY_PRE_SYNC_DELETED_IDS = "pre_sync_deleted_ids_snapshot"

@@ -31,7 +31,8 @@ class NotesVaultRepository internal constructor(
     val v2KeyStoreManager: HardwareKeyStoreManager? = null,
     val authBoundKeyManager: AuthBoundKeyManager? = null,
     preOpSnapshotStore: PreOpSnapshotStore? = null,
-    initiallyLocked: Boolean = false
+    initiallyLocked: Boolean = false,
+    internal val clock: () -> Long = System::currentTimeMillis
 ) {
     interface VaultCipherBackend {
         fun readVaultMigrating(file: File, purposeAad: ByteArray): Pair<ByteArray, Boolean>
@@ -89,11 +90,12 @@ class NotesVaultRepository internal constructor(
         cipherBackend = cipherBackend,
         preferences = preferences,
         preOpSnapshotStore = preOpSnapshotStore,
-        initiallyLocked = initiallyLocked
+        initiallyLocked = initiallyLocked, clock = clock
     )
 
     val mutationMutex = Mutex()
-    @Volatile internal var onMutation: () -> Unit = {}
+    internal var onMutation: () -> Unit by diskStore::onMutation
+    internal var onExpired: (Set<String>) -> Unit by diskStore::onExpired
     @Volatile internal var editingNoteId: () -> String? = { null }
     val vaultErrorFlow: StateFlow<String?> = diskStore.vaultErrorFlow
 
@@ -142,8 +144,7 @@ class NotesVaultRepository internal constructor(
             } ?: return@withLock false
 
             try {
-                val currentNotes = synchronized(diskStore.cacheLock) { diskStore.cachedNotes }
-                    ?: diskStore.loadFromDiskInternal()
+                val currentNotes = diskStore.currentLocked()
                 synchronized(diskStore.cacheLock) {
                     if (diskStore.isVaultLocked) return@withLock false
                     diskStore.sessionStrongDek?.close()
@@ -171,8 +172,7 @@ class NotesVaultRepository internal constructor(
 
     suspend fun disableStrongBiometricVault(): Boolean = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
-            val currentNotes = synchronized(diskStore.cacheLock) { diskStore.cachedNotes }
-                ?: diskStore.loadFromDiskInternal()
+            val currentNotes = diskStore.currentLocked()
             if (!diskStore.persistVaultInternal(currentNotes, strong = false)) return@withLock false
             preferences.setStrongBiometricEnabled(false, null)
             synchronized(diskStore.cacheLock) {
@@ -188,45 +188,55 @@ class NotesVaultRepository internal constructor(
             synchronized(diskStore.cacheLock) {
                 if (!isCurrent()) return@withLock emptyList()
                 diskStore.isVaultLocked = false
-                diskStore.cachedNotes?.let { return@withLock it }
             }
-            diskStore.loadFromDiskInternal()
+            diskStore.currentLocked()
         }
     }
 
     suspend fun loadNotes(): List<SecureNote> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             if (diskStore.isVaultLocked) return@withLock emptyList()
-            synchronized(diskStore.cacheLock) { diskStore.cachedNotes?.let { return@withLock it } }
-            diskStore.loadFromDiskInternal()
+            diskStore.currentLocked()
         }
     }
 
+    /** Read notes and their deletion metadata under the same mutation lock for every transfer. */
+    internal suspend fun snapshotForTransfer(): SyncManager.UnpackedVaultData = mutationMutex.withLock {
+        val current = loadNotes()
+        check(!isLocked() && getLastVaultError() == null) { "无法读取已解锁金库" }
+        SyncManager.UnpackedVaultData(current, getDeletedNoteIds(), getExpiredNoteIds())
+    }
+
     suspend fun saveNotes(
-        notes: List<SecureNote>, deleted: Set<String>? = null, twoWaySync: Boolean = false
+        notes: List<SecureNote>, deleted: Set<String>? = null, twoWaySync: Boolean = false,
+        expiredIds: Set<String> = emptySet()
     ) = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             if (diskStore.isVaultLocked) return@withLock
-            if (diskStore.lastCorruptError != null && notes.isEmpty()) return@withLock
-            diskStore.commitListLocked(notes, deleted ?: preferences.getDeletedNoteIds())
-            if (!twoWaySync && getLastVaultError() == null && !isLocked()) onMutation()
+            if (diskStore.cachedNotes == null) diskStore.currentLocked()
+            if (diskStore.cachedNotes == null || diskStore.lastCorruptError != null || isLocked()) return@withLock
+            diskStore.commitCleanLocked(notes, deleted ?: preferences.getDeletedNoteIds(), expiredIds, twoWaySync)
+            Unit
         }
     }
 
     suspend fun recoverVaultFromLockedState(
         notes: List<SecureNote>,
-        tombstones: Collection<String>
+        tombstones: Collection<String>,
+        expiredIds: Set<String> = emptySet()
     ): List<SecureNote> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
-            val deleted = preferences.getDeletedNoteIds() + tombstones
+            val expired = preferences.getExpiredNoteIds() + expiredIds + NoteExpiry.dueIds(notes, clock())
+            val deleted = preferences.getDeletedNoteIds() + tombstones + expired
             val clean = notes.filterNot { it.isEffectivelyBlank() || it.id in deleted }
             synchronized(diskStore.cacheLock) { diskStore.isVaultLocked = false }
-            if (!diskStore.persistVaultInternal(clean, strong = false, recovering = true, deleted = deleted)) {
+            if (!diskStore.persistVaultInternal(clean, strong = false, recovering = true, deleted = deleted, expired = expired)) {
                 lockVault()
                 error("恢复写入失败，已保留原金库")
             }
             preferences.setStrongBiometricEnabled(false, null)
             preferences.mergeDeletedNoteIds(tombstones)
+            diskStore.recordExpiryLocked(expired - preferences.getExpiredNoteIds())
             onMutation()
             synchronized(diskStore.cacheLock) {
                 check(!diskStore.isVaultLocked) { "金库已锁定" }
@@ -288,6 +298,7 @@ class NotesVaultRepository internal constructor(
     fun clearPrivacyPin(): Boolean = preferences.clearPrivacyPin()
     fun getCustomLabels(): List<String> = preferences.getCustomLabels()
     fun addCustomLabel(label: String): List<String> = preferences.addCustomLabel(label)
+    internal fun getExpiredNoteIds(): Set<String> = preferences.getExpiredNoteIds()
     fun getDeletedNoteIds(): Set<String> = preferences.getDeletedNoteIds()
     fun recordDeletedNoteId(id: String) = preferences.recordDeletedNoteId(id)
     fun mergeDeletedNoteIds(ids: Collection<String>) = preferences.mergeDeletedNoteIds(ids)
