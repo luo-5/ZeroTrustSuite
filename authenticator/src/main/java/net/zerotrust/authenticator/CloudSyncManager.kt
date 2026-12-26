@@ -36,7 +36,7 @@ object CloudSyncManager {
     }
 
     fun createRollbackStore(context: Context): RollbackStateStore =
-        RollbackStateStore.create(context)
+        RollbackStateStore.createForRelay(context, SyncNamespace.AUTHENTICATOR, getServerUrl(context))
 
     fun createVersionedSync(
         rollbackStore: RollbackStateStore

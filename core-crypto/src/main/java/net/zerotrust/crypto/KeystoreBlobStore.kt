@@ -249,6 +249,30 @@ object KeystoreBlobStore {
     /**
      * 读取并硬件解密 V1 文件；若文件损坏或 Keystore 解密失败，自动隔离备份原文件并抛出 VaultCorruptException
      */
+    internal fun throwReadFailure(file: File, error: Exception): Nothing {
+        if (error is VaultCorruptException) throw error
+        if (isKeyAccessFailure(error)) {
+            throw SecurityException("设备或硬件密钥暂不可用，请重新认证或使用恢复入口", error)
+        }
+        val backup = isolateCorruptFile(file)
+        throw VaultCorruptException("本地加密文件解密失败，已保护原文件", backup, error)
+    }
+
+    fun isKeyAccessFailure(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        repeat(16) {
+            val current = cause ?: return false
+            if (current is VaultCorruptException) return false
+            if (current is SecurityException || current is java.security.UnrecoverableKeyException ||
+                current is android.security.keystore.UserNotAuthenticatedException ||
+                current is android.security.keystore.KeyPermanentlyInvalidatedException ||
+                current.message.orEmpty().contains("not authenticated", ignoreCase = true)
+            ) return true
+            cause = current.cause
+        }
+        return false
+    }
+
     fun readEncryptedFileOrThrow(
         targetFile: File,
         keyStoreManager: HardwareKeyStoreManager
@@ -260,12 +284,7 @@ object KeystoreBlobStore {
         return try {
             decryptFromBytes(keyStoreManager, raw)
         } catch (e: Exception) {
-            val backup = isolateCorruptFile(targetFile)
-            throw VaultCorruptException(
-                message = "本地加密文件解密失败，已自动保护性备份原文件 (${backup?.name ?: targetFile.name})",
-                backupFile = backup,
-                cause = e
-            )
+            throwReadFailure(targetFile, e)
         }
     }
 
@@ -293,19 +312,14 @@ object KeystoreBlobStore {
                 plain to false
             } else {
                 if (enforceV2IfMigrated && isMigratedToV2(targetFile)) {
-                    throw SecurityException(
+                    throw IllegalArgumentException(
                         "Legacy V1 downgrade blocked: ${targetFile.name} was already migrated to V2"
                     )
                 }
                 decryptFromBytes(legacyV1Manager, raw) to true
             }
         } catch (e: Exception) {
-            val backup = isolateCorruptFile(targetFile)
-            throw VaultCorruptException(
-                message = "本地加密文件解密失败，已自动保护性备份原文件 (${backup?.name ?: targetFile.name})",
-                backupFile = backup,
-                cause = e
-            )
+            throwReadFailure(targetFile, e)
         }
     }
 

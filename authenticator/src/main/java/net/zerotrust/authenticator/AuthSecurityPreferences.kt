@@ -3,7 +3,6 @@ package net.zerotrust.authenticator
 import android.content.Context
 import net.zerotrust.crypto.AeadCipher
 import net.zerotrust.crypto.Argon2Kdf
-import net.zerotrust.crypto.BiometricCryptoHelper
 import net.zerotrust.crypto.CharUtils
 import net.zerotrust.crypto.LockTimeoutOption
 import net.zerotrust.crypto.MonotonicAutoLockController
@@ -32,11 +31,7 @@ class AuthSecurityPreferences(
         securityBackend.putBoolean(KEY_STARTUP_LOCK, enabled)
     }
 
-    fun shouldStartLocked(context: Context): Boolean {
-        if (isStrongBiometricEnabled()) return true
-        if (!isStartupLockEnabled()) return false
-        return hasPinConfigured() || BiometricCryptoHelper.isBiometricAvailable(context)
-    }
+    fun shouldStartLocked(): Boolean = isStrongBiometricEnabled() || isStartupLockEnabled()
 
     fun isPrivacyMaskEnabled(): Boolean = securityBackend.getBoolean(KEY_PRIVACY_MASK, false)
 

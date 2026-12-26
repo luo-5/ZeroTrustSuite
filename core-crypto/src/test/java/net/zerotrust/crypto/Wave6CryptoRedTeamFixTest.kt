@@ -373,4 +373,42 @@ class Wave6CryptoRedTeamFixTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun unsavedKeyIsNeverReportedAsCreatedOrRotated() {
+        val backend = object : SyncKeyStore.Backing by FakeSyncKeyBacking() {
+            override fun saveEncryptedV2(
+                encryptedPrefKey: String,
+                encBase64: String,
+                legacyPlainPrefKey: String,
+                migratedFlagKey: String
+            ) = false
+        }
+        val store = SyncKeyStore(backend, "enc_key", "plain_key", "test".toByteArray())
+        for (operation in listOf(store::getOrCreateKeyChars, store::rotateRandomKeyChars)) {
+            val error = runCatching { operation() }.exceptionOrNull()
+            assertTrue(error is SyncKeyUnavailableException)
+        }
+    }
+
+    @Test
+    fun concurrentFirstUseCreatesOneKeyAcrossStores() {
+        val backing = FakeSyncKeyBacking { text, _, _ -> text.removePrefix("ENC_V2:").toByteArray() to false }
+        val pool = Executors.newFixedThreadPool(8)
+        val start = CountDownLatch(1)
+        try {
+            val keys = List(8) {
+                pool.submit<String> {
+                    val store = SyncKeyStore(backing, "enc_key", "plain_key", "AAD".toByteArray())
+                    start.await()
+                    store.getOrCreateKey()
+                }
+            }
+            start.countDown()
+            assertEquals(1, keys.map { it.get() }.distinct().size)
+            assertEquals(1, backing.saveCount)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

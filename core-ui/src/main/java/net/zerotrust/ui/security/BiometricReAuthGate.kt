@@ -70,6 +70,18 @@ enum class ReAuthAction(
         promptTitle = "验证身份以放宽自动锁定超时",
         promptSubtitle = "延长后台自动锁定时间会降低离手保护强度，请先验证身份"
     ),
+    RESTORE_VAULT(
+        promptTitle = "验证身份以恢复金库",
+        promptSubtitle = "恢复或合并可能覆盖本机数据，请先完成身份验证"
+    ),
+    PERMANENT_DELETE(
+        promptTitle = "验证身份以永久删除",
+        promptSubtitle = "此操作不可撤销，请确认后继续"
+    ),
+    EXPORT_PLAIN_NOTE(
+        promptTitle = "验证身份以导出或分享明文记事",
+        promptSubtitle = "导出后内容不再受金库保护"
+    ),
     MODIFY_RELAY_CONFIG(
         promptTitle = "验证身份以修改同步中继配置",
         promptSubtitle = "变更中继服务器地址或准入密钥前需完成二次身份核验"

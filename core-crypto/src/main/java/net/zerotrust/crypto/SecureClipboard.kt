@@ -28,6 +28,7 @@ import java.util.Arrays
 object SecureClipboard {
     private class TrackedClipState(
         val expectedSaltedSha256: ByteArray,
+        val marker: String,
         val clipLabel: String,
         val expectedDescTimestamp: Long,
         val generation: Long,
@@ -41,6 +42,8 @@ object SecureClipboard {
 
     private const val EXTRA_IS_SENSITIVE_KEY = "android.content.extra.IS_SENSITIVE"
     private const val TIMESTAMP_MATCH_TOLERANCE_MS = 1500L
+    private const val EXTRA_MARKER = "net.zerotrust.clip.MARKER"
+    private var pendingMarker: String? = null
     private val processSalt: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val clipLock = Any()
@@ -59,11 +62,13 @@ object SecureClipboard {
     ) {
         val appContext = context.applicationContext
         val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val marker = java.util.UUID.randomUUID().toString()
         val clip = ClipData.newPlainText(label, sensitiveText)
 
         // API 24+ (覆盖 minSdk=26 全部版本) 统一设置敏感剪贴板标记，供 Android 13+ 系统及 Android 10-12 输入法识别
         clip.description.extras = PersistableBundle().apply {
             putBoolean(EXTRA_IS_SENSITIVE_KEY, true)
+            putString(EXTRA_MARKER, marker)
         }
 
         clipboard.setPrimaryClip(clip)
@@ -80,6 +85,7 @@ object SecureClipboard {
         }
 
         synchronized(clipLock) {
+            pendingMarker = null
             val myGen = ++clipGeneration
             activeClearJob?.cancel()
             trackedClip?.wipe()
@@ -89,6 +95,7 @@ object SecureClipboard {
                 val deadlineMs = elapsedClockMs() + autoClearSeconds * 1000L
                 trackedClip = TrackedClipState(
                     expectedSaltedSha256 = expectedDigest,
+                    marker = marker,
                     clipLabel = label,
                     expectedDescTimestamp = expectedDescTimestamp,
                     generation = myGen,
@@ -110,6 +117,7 @@ object SecureClipboard {
      *   均在此立即用克隆加盐摘要执行精确比对并清除剪贴板。
      */
     fun flushPendingWipeIfMatching(context: Context) {
+        flushMarker(context)
         val nowElapsed = elapsedClockMs()
         val snapshot = synchronized(clipLock) {
             val current = trackedClip ?: return
@@ -165,6 +173,36 @@ object SecureClipboard {
         } catch (_: Exception) {
         } finally {
             Arrays.fill(expectedDigestCopy, 0.toByte())
+        }
+    }
+
+    /** On lock, defer only a random clip identifier if Android temporarily hides the clipboard. */
+    fun clearOnLock(context: Context) {
+        synchronized(clipLock) {
+            val current = trackedClip ?: return
+            ++clipGeneration
+            activeClearJob?.cancel()
+            activeClearJob = null
+            pendingMarker = current.marker
+            current.wipe()
+            trackedClip = null
+        }
+        flushMarker(context)
+    }
+
+    private fun flushMarker(context: Context) {
+        val marker = synchronized(clipLock) { pendingMarker } ?: return
+        try {
+            val clipboard = context.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE)
+                as? ClipboardManager ?: return
+            val description = clipboard.primaryClipDescription ?: return
+            synchronized(clipLock) {
+                if (marker != pendingMarker) return
+                if (marker == description.extras?.getString(EXTRA_MARKER)) wipeClipboard(clipboard)
+                pendingMarker = null
+            }
+        } catch (_: SecurityException) {
+            // Retry on foreground focus without retaining the clip digest.
         }
     }
 

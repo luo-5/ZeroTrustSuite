@@ -108,12 +108,13 @@ fun ConflictResolutionScreen(
         session.autoResolvedCandidates + fromCross
     }
 
-    val localPlan = remember(resolvedCloudCandidates, localAccounts, localTombstones) {
-        PullMergePlanner.planAgainstLocal(
+    val localPlan = remember(session, resolvedCloudCandidates, localAccounts, localTombstones) {
+        val plan = PullMergePlanner.planAgainstLocal(
             cloudCandidates = resolvedCloudCandidates,
             localAccounts = localAccounts,
-            localTombstones = localTombstones
+            localTombstones = localTombstones + session.remoteTombstones
         )
+        plan.copy(previouslyDeleted = (plan.previouslyDeleted + session.remoteDeletions).distinctBy { it.id })
     }
 
     val localChoices = remember(localPlan) {
@@ -286,8 +287,8 @@ fun ConflictResolutionScreen(
 
             if (localPlan.previouslyDeleted.isNotEmpty()) {
                 SectionCard(
-                    title = "已删除墓碑命中账号 (${localPlan.previouslyDeleted.size})",
-                    subtitle = "这些账号此前已在本机删除；默认保持删除，按需勾选可恢复"
+                    title = "存在删除记录的账号 (${localPlan.previouslyDeleted.size})",
+                    subtitle = "本机或其他设备曾删除这些账号。勾选可保留或恢复，未勾选的本机副本将移除。"
                 ) {
                     localPlan.previouslyDeleted.forEach { acc ->
                         val checked = restoreSelections[acc.id] == true

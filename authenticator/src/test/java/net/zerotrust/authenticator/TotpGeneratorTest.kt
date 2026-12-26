@@ -182,4 +182,24 @@ class TotpGeneratorTest {
         threads.forEach { it.join() }
         assertTrue("并发 clearCache 测试出现异常: $errors", errors.isEmpty())
     }
+
+    @Test
+    fun clearCacheReleasesMacStateAcrossWorkerThreads() {
+        val workers = List(3) { java.util.concurrent.Executors.newSingleThreadExecutor() }
+        try {
+            workers.forEach { worker ->
+                assertEquals(1, worker.submit<Int> {
+                    TotpGenerator.generateTotp("JBSWY3DP", 30)
+                    TotpGenerator.debugCurrentThreadMacCount()
+                }.get())
+            }
+            TotpGenerator.clearCache()
+            workers.forEach { worker ->
+                assertEquals(0, worker.submit<Int> { TotpGenerator.debugCurrentThreadMacCount() }.get())
+            }
+            assertEquals(0, TotpGenerator.debugCachedSecretCount())
+        } finally {
+            workers.forEach { it.shutdownNow() }
+        }
+    }
 }

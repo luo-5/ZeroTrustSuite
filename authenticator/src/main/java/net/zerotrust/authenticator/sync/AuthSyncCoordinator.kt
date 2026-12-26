@@ -10,6 +10,7 @@ import net.zerotrust.authenticator.TotpAccount
 import net.zerotrust.crypto.SyncKeyUnavailableException
 import net.zerotrust.sync.RelayApiClient
 import net.zerotrust.sync.RollbackStateStore
+import net.zerotrust.sync.SyncNamespace
 import net.zerotrust.sync.VersionedBlindRelaySync
 import java.util.Arrays
 
@@ -33,8 +34,14 @@ class AuthSyncCoordinator(
         val crossConflicts: List<PullMergePlanner.CrossVersionConflict>,
         val autoResolvedCandidates: List<TotpAccount>,
         val remoteTombstones: Set<String> = emptySet(),
-        val pushMergedToCloudAfterApply: Boolean = false
-    )
+        val pushMergedToCloudAfterApply: Boolean = false,
+        val localAtPlan: List<TotpAccount>? = null
+    ) {
+        val remoteDeletions = if (pushMergedToCloudAfterApply) {
+            val candidates = autoResolvedCandidates + crossConflicts.flatMap { c -> c.variants.map { it.account } }
+            PullMergePlanner.remoteDeletions(localAtPlan.orEmpty(), candidates, remoteTombstones)
+        } else emptyList()
+    }
 
     sealed interface SyncActionOutcome {
         data class Completed(
@@ -65,7 +72,10 @@ class AuthSyncCoordinator(
             return 0L
         }
         return try {
-            CloudSyncManager.readHighWaterSeq(rollbackStore, keyChars)
+            CloudSyncManager.readHighWaterSeq(rollbackStore.forRelay(SyncNamespace.AUTHENTICATOR, getServerUrl()), keyChars)
+        } catch (_: Exception) {
+            // The settings screen must still open if the previous endpoint is no longer usable.
+            0L
         } finally {
             Arrays.fill(keyChars, '\u0000')
         }
@@ -245,6 +255,7 @@ class AuthSyncCoordinator(
                     sourceLabel = sourceLabel,
                     crossConflicts = crossPlan.conflicts,
                     autoResolvedCandidates = crossPlan.autoResolved,
+                    localAtPlan = storage.loadAccounts(),
                     remoteTombstones = remoteTombstones,
                     pushMergedToCloudAfterApply = pushAfterAutoMerge
                 ),
@@ -309,11 +320,10 @@ class AuthSyncCoordinator(
         if (storage.isLocked()) {
             return SyncActionOutcome.Failure("金库处于锁定状态，拒绝合并写盘")
         }
-        if (session.remoteTombstones.isNotEmpty()) {
-            storage.securityPrefs.mergeDeletedTombstones(session.remoteTombstones)
-        }
-        val mergeRes = storage.applyResolvedMerge(toAdd, toUpdate, toRestore)
-        val refreshed = storage.loadAccounts()
+        val mergeRes = storage.applyResolvedMerge(
+            toAdd, toUpdate, toRestore, session.localAtPlan, session.remoteTombstones,
+            session.remoteDeletions.mapTo(hashSetOf()) { it.id }
+        )
         val syncNote = if (session.pushMergedToCloudAfterApply) {
             pushCurrentSnapshot().fold(
                 onSuccess = { pushed -> "，已回写云端版本 #${pushed.seq}" },
@@ -325,7 +335,7 @@ class AuthSyncCoordinator(
         }
         return SyncActionOutcome.Completed(
             message = "${session.sourceLabel}合并完成：新增 ${mergeRes.addedCount}，更新 ${mergeRes.updatedCount}，恢复 ${mergeRes.restoredCount}$syncNote",
-            accounts = refreshed
+            accounts = storage.loadAccounts()
         )
     }
 
@@ -343,22 +353,23 @@ class AuthSyncCoordinator(
         noticeMessage: String? = null
     ): SyncActionOutcome {
         val localAccounts = storage.loadAccounts()
-        val mergedTombstones = if (remoteTombstones.isNotEmpty()) {
-            storage.securityPrefs.mergeDeletedTombstones(remoteTombstones)
-        } else {
-            storage.securityPrefs.getDeletedTombstones()
-        }
+        val localTombstones = storage.securityPrefs.getDeletedTombstones()
+        val normalizedRemote = remoteTombstones.map(TotpAccount::normalizeTombstoneToken).toSet()
+        val mergedTombstones = localTombstones + normalizedRemote
         val localPlan = PullMergePlanner.planAgainstLocal(
             cloudCandidates = candidates,
             localAccounts = localAccounts,
             localTombstones = mergedTombstones
         )
-        if (localPlan.localConflicts.isNotEmpty() || localPlan.previouslyDeleted.isNotEmpty()) {
+        val remoteDeletes = pushAfterAutoMerge &&
+            PullMergePlanner.remoteDeletions(localAccounts, candidates, normalizedRemote).isNotEmpty()
+        if (remoteDeletes || localPlan.localConflicts.isNotEmpty() || localPlan.previouslyDeleted.isNotEmpty()) {
             return SyncActionOutcome.RequiresConflictResolution(
                 session = PendingMergeSession(
                     sourceLabel = sourceLabel,
                     crossConflicts = emptyList(),
                     autoResolvedCandidates = candidates,
+                    localAtPlan = localAccounts,
                     remoteTombstones = remoteTombstones,
                     pushMergedToCloudAfterApply = pushAfterAutoMerge
                 ),
@@ -366,17 +377,16 @@ class AuthSyncCoordinator(
             )
         }
 
-        val mergeRes = if (localPlan.toAdd.isNotEmpty()) {
-            storage.applyResolvedMerge(localPlan.toAdd, emptyList(), emptyList())
+        val mergeRes = if (localPlan.toAdd.isNotEmpty() || mergedTombstones != localTombstones) {
+            storage.applyResolvedMerge(localPlan.toAdd, emptyList(), emptyList(), localAccounts, normalizedRemote)
         } else {
             AccountStorage.ResolvedMergeResult(0, 0, 0)
         }
         val refreshed = storage.loadAccounts()
 
-        val hasLocalExclusive = refreshed.any { local ->
-            candidates.none { PullMergePlanner.AccountIdentityKey.fromAccount(it) == PullMergePlanner.AccountIdentityKey.fromAccount(local) }
-        }
-        val pushedNote = if (pushAfterAutoMerge && (hasLocalExclusive || remoteTombstones.size != mergedTombstones.size)) {
+        val needsUpload = PullMergePlanner.needsUpload(refreshed, candidates) ||
+            normalizedRemote != storage.securityPrefs.getDeletedTombstones()
+        val pushedNote = if (pushAfterAutoMerge && needsUpload) {
             pushCurrentSnapshot().fold(
                 onSuccess = { pushed -> "，并同步新版本 #${pushed.seq}" },
                 onFailure = { err -> "（云端回写失败: ${err.message}）" }
@@ -388,7 +398,7 @@ class AuthSyncCoordinator(
 
         return SyncActionOutcome.Completed(
             message = "${sourceLabel}合并完成：新增 ${mergeRes.addedCount}，跳过 ${localPlan.skippedIdentical.size} 个相同账号$pushedNote",
-            accounts = refreshed
+            accounts = storage.loadAccounts()
         )
     }
 }

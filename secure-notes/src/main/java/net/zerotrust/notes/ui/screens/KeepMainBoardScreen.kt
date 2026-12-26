@@ -107,13 +107,13 @@ fun KeepMainBoardScreen(
         )
     }
 
-    val pinnedNotes = remember(filteredNotes, uiState.currentSection) {
+    val pinnedNotes = remember(filteredNotes, uiState.currentSection, uiState.sessionUnlockedNoteIds) {
         if (uiState.currentSection == KeepDrawerSection.TRASH) emptyList()
-        else filteredNotes.filter { it.isPinned }
+        else filteredNotes.filter { NotePrivacyPolicy.showAsPinned(it, uiState.sessionUnlockedNoteIds) }
     }
-    val otherNotes = remember(filteredNotes, uiState.currentSection) {
+    val otherNotes = remember(filteredNotes, uiState.currentSection, uiState.sessionUnlockedNoteIds) {
         if (uiState.currentSection == KeepDrawerSection.TRASH) filteredNotes
-        else filteredNotes.filter { !it.isPinned }
+        else filteredNotes.filterNot { NotePrivacyPolicy.showAsPinned(it, uiState.sessionUnlockedNoteIds) }
     }
 
     ModalNavigationDrawer(
@@ -210,7 +210,7 @@ fun KeepMainBoardScreen(
                         errorMessage = errorMsg,
                         hasPreOpSnapshot = uiState.canUndoLastSync,
                         snapshotTimestampMs = uiState.preOpSnapshotTimestampMs,
-                        onRestorePreOpSnapshot = viewModel::restorePreOpSnapshot,
+                        onRestorePreOpSnapshot = { onRequestReAuth(ReAuthAction.RESTORE_VAULT, viewModel::restorePreOpSnapshot) },
                         onOpenBackupRecovery = { viewModel.navigateTo(NotesRoute.SyncCenter) },
                         onRequestAuthenticatedReset = {
                             onRequestReAuth(ReAuthAction.RESET_CORRUPT_VAULT) {

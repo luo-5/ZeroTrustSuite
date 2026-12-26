@@ -86,7 +86,9 @@ internal object NotesBackupImportProcessor {
 
         repo.mutationMutex.withLock {
             val latestLocal = repo.loadNotes()
-            repo.savePreOpSnapshot()
+            if (repo.isLocked() || repo.savePreOpSnapshot().isFailure) {
+                return@withLock NotesImportOutcome.Failure("无法保存操作前快照，已停止导入")
+            }
 
             val isSingleNoteImport = unpacked.deletedIds.isEmpty() && cleanRemote.size == 1
             if (isSingleNoteImport) {
@@ -100,7 +102,8 @@ internal object NotesBackupImportProcessor {
                 localNotes = latestLocal,
                 remoteNotes = cleanRemote,
                 deletedIds = allDeleted,
-                baselineHashes = repo.getSyncBaselineHashes()
+                baselineHashes = repo.getSyncBaselineHashes(),
+                preserveDeletedEdits = false
             )
             repo.saveNotes(plan.mergedNotes)
             repo.saveSyncBaselineHashes(plan.mergedNotes)
@@ -143,17 +146,20 @@ internal object NotesBackupImportProcessor {
             }
         }
 
-        repo.savePreOpSnapshot()
+        check(!repo.isLocked())
+        repo.savePreOpSnapshot().getOrThrow()
         val allDeleted = localDeleted + effectiveRemoteDeleted
         val plan = NotesMergePlanner.planMerge(
             localNotes = latestLocal,
             remoteNotes = cleanRemote,
             deletedIds = allDeleted,
-            baselineHashes = repo.getSyncBaselineHashes()
+            baselineHashes = repo.getSyncBaselineHashes(),
+            preserveDeletedEdits = !offerDeletedRecovery
         )
         repo.saveNotes(plan.mergedNotes)
+        check(!repo.isLocked() && repo.getLastVaultError() == null)
+        repo.mergeDeletedNoteIds(effectiveRemoteDeleted)
         if (commitSyncMetaImmediately) {
-            if (effectiveRemoteDeleted.isNotEmpty()) repo.mergeDeletedNoteIds(effectiveRemoteDeleted)
             repo.saveSyncBaselineHashes(plan.mergedNotes)
             repo.preferences.setLastCloudSyncMs(System.currentTimeMillis())
         }

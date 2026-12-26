@@ -228,4 +228,110 @@ class NoteEditorAndSyncConcurrencyTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun mergeKeepsTombstonesEvenWhenCloudWriteIsStillPending() = runBlocking {
+        val dir = Files.createTempDirectory("zt_pending").toFile()
+        try {
+            val repo = NotesVaultRepository(dir, MemoryVaultBackend(), NotesPreferences(MapPrefs()))
+            val note = SecureNote(id = "one", title = "first", content = "original")
+            repo.saveNotes(listOf(note))
+            repo.saveSyncBaselineHashes(listOf(note))
+            NotesBackupImportProcessor.commitRemoteMergeLocked(
+                repo, emptyList(), setOf(note.id), "test", 1, false, false
+            )
+            assertTrue(repo.loadNotes().isEmpty())
+            assertEquals(setOf(note.id), repo.getDeletedNoteIds())
+            repo.restorePreOpSnapshot().getOrThrow()
+            assertEquals(note.id, repo.loadNotes().single().id)
+            assertTrue(repo.getDeletedNoteIds().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lockingDuringKeyReadOrUndoLeavesSessionEmptyAndVaultIntact() = runBlocking {
+        val dir = Files.createTempDirectory("zt_lock").toFile()
+        try {
+            val backend = MemoryVaultBackend()
+            val prefs = NotesPreferences(MapPrefs())
+            val writer = NotesVaultRepository(dir, backend, prefs)
+            writer.saveNotes(listOf(SecureNote(id = "test", title = "test", content = "v1")))
+            writer.savePreOpSnapshot().getOrThrow()
+            lateinit var reader: NotesVaultRepository
+            val pause = object : NotesVaultRepository.VaultCipherBackend by backend {
+                override fun readVaultMigrating(file: File, purposeAad: ByteArray): Pair<ByteArray, Boolean> {
+                    val result = backend.readVaultMigrating(file, purposeAad)
+                    reader.lockVault()
+                    return result
+                }
+            }
+            reader = NotesVaultRepository(dir, pause, prefs)
+            assertTrue(reader.loadNotes().isEmpty())
+            assertFalse(reader.debugHasSessionDek())
+            assertFalse(reader.debugHasInMemoryNotes())
+            reader = NotesVaultRepository(dir, pause, prefs)
+            assertTrue(reader.restorePreOpSnapshot().isFailure)
+            assertTrue(reader.isLocked())
+            assertFalse(reader.debugHasInMemoryNotes())
+            writer.lockVault()
+            assertTrue(writer.unlockAndLoadNotes { false }.isEmpty())
+            assertTrue(writer.isLocked())
+            assertEquals(1, writer.unlockAndLoadNotes().size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clearingPendingExportsWipesReplacedAndCurrentPassphrases() {
+        val buffer = net.zerotrust.notes.ui.NotesPendingExportBuffer()
+        val first = CharArray(8) { 'a' }
+        val second = CharArray(8) { 'b' }
+        val note = SecureNote(title = "sample", content = "example")
+        buffer.setFullBackupPayload("backup")
+        buffer.setMarkdownExportNote(note)
+        buffer.setZtnoteExportTarget(note, first)
+        buffer.setZtnoteExportTarget(note, second)
+        assertTrue(first.all { it.code == 0 })
+        buffer.clearAll()
+        assertTrue(second.all { it.code == 0 })
+        assertTrue(buffer.consumeZtnoteExportTarget() == null)
+        assertTrue(buffer.consumeFullBackupPayload() == null)
+        assertTrue(buffer.consumeMarkdownExportNote() == null)
+    }
+
+    @Test
+    fun startupLockSurvivesRecreationRegardlessOfCredentialAvailability() {
+        val backing = MapPrefs()
+        val prefs = NotesPreferences(backing)
+        assertFalse(prefs.shouldStartLocked())
+        prefs.setAppStartupLockEnabled(true)
+        assertTrue(NotesPreferences(backing).shouldStartLocked())
+    }
+
+    @Test
+    fun failedRecoveryKeepsLockAndPreviousDeletionState() = runBlocking {
+        val dir = Files.createTempDirectory("zt_recovery").toFile()
+        try {
+            val backend = object : NotesVaultRepository.VaultCipherBackend by MemoryVaultBackend() {
+                override fun writeVaultV2(file: File, plainBytes: ByteArray, purposeAad: ByteArray) {
+                    error("storage unavailable")
+                }
+            }
+            val prefs = NotesPreferences(MapPrefs())
+            prefs.setStrongBiometricEnabled(true, byteArrayOf(1))
+            val repo = NotesVaultRepository(dir, backend, prefs, initiallyLocked = true)
+            val note = SecureNote(title = "note", content = "data")
+            assertTrue(runCatching { repo.recoverVaultFromLockedState(listOf(note), setOf("other")) }.isFailure)
+            assertTrue(repo.isLocked())
+            assertTrue(prefs.isStrongBiometricEnabled())
+            assertFalse(repo.debugHasInMemoryNotes())
+            assertFalse(repo.debugHasSessionDek())
+            assertTrue(repo.getDeletedNoteIds().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

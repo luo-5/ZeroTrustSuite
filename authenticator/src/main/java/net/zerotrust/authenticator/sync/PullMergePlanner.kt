@@ -201,13 +201,7 @@ object PullMergePlanner {
 
         for (candidate in cloudCandidates) {
             val key = AccountIdentityKey.fromAccount(candidate)
-            val isTombstoned = localTombstones.contains(candidate.tombstoneIdHash()) ||
-                localTombstones.contains(candidate.tombstoneFingerprintHash()) ||
-                localTombstones.contains(candidate.tombstoneLegacyFingerprintHash()) ||
-                localTombstones.contains(candidate.id) ||
-                localTombstones.contains(candidate.normalizedFingerprint()) ||
-                localTombstones.contains(candidate.legacyNormalizedFingerprint())
-
+            val isTombstoned = matchesTombstone(candidate, localTombstones)
             if (isTombstoned && !localMap.containsKey(key)) {
                 previouslyDeleted.add(candidate)
                 continue
@@ -240,6 +234,36 @@ object PullMergePlanner {
             localConflicts = localConflicts,
             previouslyDeleted = previouslyDeleted
         )
+    }
+
+    private fun matchesTombstone(account: TotpAccount, markers: Set<String>): Boolean =
+        markers.isNotEmpty() && with(account) {
+            id in markers || normalizedFingerprint() in markers || legacyNormalizedFingerprint() in markers ||
+                tombstoneIdHash() in markers || tombstoneFingerprintHash() in markers ||
+                tombstoneLegacyFingerprintHash() in markers
+        }
+
+    // Account tombstones have no clock. Only a two-way sync may ask to retire a live local
+    // copy, and only the user's confirmed selection may actually do so.
+    fun remoteDeletions(
+        local: List<TotpAccount>,
+        remote: List<TotpAccount>,
+        markers: Set<String>
+    ): List<TotpAccount> {
+        val liveIds = remote.mapTo(hashSetOf()) { it.id }
+        val identities = remote.mapTo(hashSetOf(), AccountIdentityKey::fromAccount)
+        return local.filter {
+            it.id !in liveIds && AccountIdentityKey.fromAccount(it) !in identities && matchesTombstone(it, markers)
+        }
+    }
+
+    fun needsUpload(local: List<TotpAccount>, remote: List<TotpAccount>): Boolean {
+        val remoteByIdentity = remote.associateBy(AccountIdentityKey::fromAccount)
+        return local.any { account ->
+            val peer = remoteByIdentity[AccountIdentityKey.fromAccount(account)]
+            peer == null || !isSameValue(account, peer) ||
+                (account.otpType == OtpType.HOTP && account.counter > peer.counter)
+        }
     }
 
     fun createKeepBothCopy(

@@ -453,6 +453,50 @@ class TestTokyoSyncRelay(unittest.TestCase):
         self.assertEqual(listed2["totalVersions"], 4)
         self.assertEqual(listed2["versions"][0]["versionId"], pushed["versionId"])
 
+    def test_index_reconciles_partial_files_and_interrupted_updates(self) -> None:
+        headers = {"X-ZT-Vault-Id": "e" * 64, "X-ZT-Auth-Token": "f" * 64}
+        path = "/api/sync/v2/versions"
+        versions = []
+        for seq in (1, 2, 3):
+            status, _, pushed = self._request("POST", path, body=self._make_v3_packet(seq=seq), headers=headers)
+            self.assertEqual(200, status)
+            versions.append(pushed["versionId"])
+
+        folder = os.path.join(relay.STORAGE_DIR, "auth_" + headers["X-ZT-Vault-Id"])
+        index = os.path.join(folder, "index.json")
+        with open(os.path.join(folder, versions[-1] + ".json"), "w", encoding="utf-8") as file:
+            file.write("{")
+        status, _, listed = self._request("GET", path, headers=headers)
+        self.assertEqual(200, status)
+        self.assertEqual(versions[1::-1], [v["versionId"] for v in listed["versions"]])
+        self.assertEqual(404, self._request("GET", path + "/" + versions[-1], headers=headers)[0])
+        with open(index, "w", encoding="utf-8") as file:
+            json.dump({"version": 1, "versions": [listed["versions"][0], None]}, file)
+        os.remove(os.path.join(folder, versions[1] + ".json"))
+        status, _, listed = self._request("GET", path, headers=headers)
+        self.assertEqual(200, status)
+        self.assertEqual([versions[0]], [v["versionId"] for v in listed["versions"]])
+
+    def test_version_write_failure_preserves_prior_history(self) -> None:
+        relay.MAX_VERSIONS = 1
+        headers = {"X-ZT-Vault-Id": "e" * 64, "X-ZT-Auth-Token": "f" * 64}
+        path = "/api/sync/v2/versions"
+        status, _, first = self._request("POST", path, body=self._make_v3_packet(seq=1), headers=headers)
+        self.assertEqual(200, status)
+        original_write = relay._atomic_write_text
+
+        def fail_version(filename, content):
+            if os.path.basename(filename).startswith("v_"):
+                raise OSError("simulated write failure")
+            original_write(filename, content)
+
+        with mock.patch.object(relay, "_atomic_write_text", side_effect=fail_version):
+            status, _, _ = self._request("POST", path, body=self._make_v3_packet(seq=2), headers=headers)
+            self.assertEqual(500, status)
+        status, _, restored = self._request("GET", path + "/" + first["versionId"], headers=headers)
+        self.assertEqual(200, status)
+        self.assertEqual(first["versionId"], restored["versionId"])
+
     def test_max_vaults_and_max_vault_bytes_quotas(self) -> None:
         relay.MAX_VAULTS = 2
         tok = "9" * 64

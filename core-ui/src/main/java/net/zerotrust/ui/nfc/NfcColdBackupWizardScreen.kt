@@ -91,7 +91,9 @@ fun NfcColdBackupWizardScreen(
                 try {
                     val chars = syncKeyStore.getOrCreateKeyChars()
                     try {
-                        String(chars).toByteArray(Charsets.UTF_8).size
+                        net.zerotrust.crypto.SecureBytes.use(
+                            net.zerotrust.crypto.CharUtils.charsToUtf8Bytes(chars)
+                        ) { it.size }
                     } finally {
                         Arrays.fill(chars, '\u0000')
                     }

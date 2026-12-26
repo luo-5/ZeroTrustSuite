@@ -132,5 +132,19 @@ class PullMergePlannerTest {
         // 没有真正的新增（除冲突与墓碑外）
         assertTrue(plan.toAdd.isEmpty())
     }
-}
 
+    @Test
+    fun localHotpAheadRequiresUploadAndLegacyMarkersRemainRecognized() {
+        val peer = TotpAccount(issuer = "demo", name = "test", secretKey = "MZXW6", otpType = OtpType.HOTP)
+        val advanced = peer.copy(counter = 3)
+        assertTrue(PullMergePlanner.needsUpload(listOf(advanced), listOf(peer)))
+        assertFalse(PullMergePlanner.needsUpload(listOf(peer), listOf(advanced)))
+        for (marker in listOf(peer.id, peer.normalizedFingerprint(), peer.legacyNormalizedFingerprint())) {
+            for (token in listOf(marker, TotpAccount.normalizeTombstoneToken(marker))) {
+                val plan = PullMergePlanner.planAgainstLocal(listOf(advanced), emptyList(), setOf(token))
+                assertEquals(listOf(advanced), plan.previouslyDeleted)
+                assertTrue(plan.toAdd.isEmpty())
+            }
+        }
+    }
+}

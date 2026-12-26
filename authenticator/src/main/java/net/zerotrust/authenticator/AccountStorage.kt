@@ -5,7 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import net.zerotrust.authenticator.sync.PullMergePlanner
+import net.zerotrust.authenticator.AccountVaultHelpers.withCounterFloor
 import net.zerotrust.crypto.AuthBoundKeyManager
 import net.zerotrust.crypto.HardwareKeyStoreManager
 import net.zerotrust.crypto.KeystoreBlobStore
@@ -66,7 +66,7 @@ class AccountStorage internal constructor(
             legacyV1KeyStoreManager = legacyManager,
             purposeAad = PRE_OP_SNAPSHOT_AAD
         ),
-        initiallyLocked = securityPrefs.shouldStartLocked(context)
+        initiallyLocked = securityPrefs.shouldStartLocked()
     )
 
     private val diskStore = AccountVaultDiskStore(
@@ -125,20 +125,30 @@ class AccountStorage internal constructor(
                 p
             } ?: return@withLock false
 
-            val currentAccounts = synchronized(diskStore.cacheLock) { diskStore.cachedAccounts }
-                ?: diskStore.loadFromDiskInternal()
-            synchronized(diskStore.cacheLock) {
-                diskStore.sessionStrongDek?.close()
-                diskStore.sessionStrongDek = SecureBytes(pending.copyOf())
-            }
-            if (optionalPinForFallback != null && optionalPinForFallback.isNotEmpty()) {
-                securityPrefs.saveStrongBioPinBackup(pending, optionalPinForFallback)
-            }
-            Arrays.fill(pending, 0.toByte())
+            try {
+                val currentAccounts = synchronized(diskStore.cacheLock) { diskStore.cachedAccounts }
+                    ?: diskStore.loadFromDiskInternal()
+                synchronized(diskStore.cacheLock) {
+                    if (diskStore.isVaultLocked) return@withLock false
+                    diskStore.sessionStrongDek?.close()
+                    diskStore.sessionStrongDek = SecureBytes(pending.copyOf())
+                }
+                if (optionalPinForFallback != null && optionalPinForFallback.isNotEmpty()) {
+                    securityPrefs.saveStrongBioPinBackup(pending, optionalPinForFallback)
+                }
 
-            securityPrefs.setStrongBiometricEnabled(true, wrappedFrame)
-            securityPrefs.setStartupLockEnabled(true)
-            diskStore.persistVaultInternal(currentAccounts)
+                if (!diskStore.persistVaultInternal(currentAccounts, strong = true)) {
+                    synchronized(diskStore.cacheLock) {
+                        diskStore.sessionStrongDek?.close()
+                        diskStore.sessionStrongDek = null
+                    }
+                    return@withLock false
+                }
+                securityPrefs.setStrongBiometricEnabled(true, wrappedFrame)
+                securityPrefs.setStartupLockEnabled(true)
+            } finally {
+                pending.fill(0)
+            }
             true
         }
     }
@@ -147,19 +157,20 @@ class AccountStorage internal constructor(
         diskStore.ioMutex.withLock {
             val currentAccounts = synchronized(diskStore.cacheLock) { diskStore.cachedAccounts }
                 ?: diskStore.loadFromDiskInternal()
+            if (!diskStore.persistVaultInternal(currentAccounts, strong = false)) return@withLock false
             securityPrefs.setStrongBiometricEnabled(false, null)
             synchronized(diskStore.cacheLock) {
                 diskStore.sessionStrongDek?.close()
                 diskStore.sessionStrongDek = null
             }
-            diskStore.persistVaultInternal(currentAccounts)
             true
         }
     }
 
-    suspend fun unlockAndLoadAccounts(): List<TotpAccount> = withContext(Dispatchers.IO) {
+    suspend fun unlockAndLoadAccounts(isCurrent: () -> Boolean = { true }): List<TotpAccount> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             synchronized(diskStore.cacheLock) {
+                if (!isCurrent()) return@withLock emptyList()
                 diskStore.isVaultLocked = false
                 diskStore.cachedAccounts?.let { return@withLock it }
             }
@@ -196,22 +207,25 @@ class AccountStorage internal constructor(
     ): List<TotpAccount> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             val clean = AccountVaultHelpers.sortAccounts(AccountVaultHelpers.deduplicateAccounts(accounts))
-            synchronized(diskStore.cacheLock) {
-                diskStore.sessionStrongDek?.close()
-                diskStore.sessionStrongDek = null
-                diskStore.pendingStrongDek?.let { Arrays.fill(it, 0.toByte()) }
-                diskStore.pendingStrongDek = null
-                diskStore.isVaultLocked = false
-                diskStore.lastDecryptWasCorrupt = false
-                diskStore.lastCorruptError = null
-                diskStore.lastDiskWriteError = null
-                diskStore.cachedAccounts = clean
-                diskStore.publishVaultError()
+            synchronized(diskStore.cacheLock) { diskStore.isVaultLocked = false }
+            if (!diskStore.persistVaultInternal(clean, strong = false, recovering = true)) {
+                lockVault()
+                error("恢复写入失败，已保留原金库")
             }
             securityPrefs.setStrongBiometricEnabled(false, null)
             securityPrefs.setDeletedTombstones(tombstones)
-            diskStore.persistVaultInternal(clean)
             TotpGenerator.clearCache()
+            synchronized(diskStore.cacheLock) {
+                check(!diskStore.isVaultLocked) { "金库已锁定" }
+                diskStore.sessionStrongDek?.close()
+                diskStore.sessionStrongDek = null
+                diskStore.pendingStrongDek?.fill(0)
+                diskStore.pendingStrongDek = null
+                diskStore.lastDecryptWasCorrupt = false
+                diskStore.lastCorruptError = null
+                diskStore.cachedAccounts = clean
+                diskStore.publishVaultError()
+            }
             clean
         }
     }
@@ -227,14 +241,13 @@ class AccountStorage internal constructor(
     suspend fun saveAccount(account: TotpAccount): List<TotpAccount> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             if (diskStore.isVaultLocked) return@withLock emptyList()
-            securityPrefs.clearDeletedTombstone(account)
             val list = diskStore.loadOrCachedMutable()
             val fp = account.normalizedFingerprint()
             val idx = list.indexOfFirst { it.id == account.id || it.normalizedFingerprint() == fp }
             val now = System.currentTimeMillis()
             if (idx >= 0) {
                 val existing = list[idx]
-                list[idx] = account.copy(
+                list[idx] = account.withCounterFloor(existing).copy(
                     id = existing.id,
                     isPinned = account.isPinned || existing.isPinned,
                     updatedAt = now
@@ -242,7 +255,9 @@ class AccountStorage internal constructor(
             } else {
                 list.add(0, account.copy(updatedAt = now))
             }
-            diskStore.commitListLocked(list)
+            diskStore.commitListLocked(list).also {
+                if (getLastVaultError() == null && !isLocked()) securityPrefs.clearDeletedTombstone(account)
+            }
         }
     }
 
@@ -252,7 +267,7 @@ class AccountStorage internal constructor(
             val list = diskStore.loadOrCachedMutable()
             val idx = list.indexOfFirst { it.id == updatedAccount.id }
             if (idx >= 0) {
-                list[idx] = updatedAccount.copy(updatedAt = System.currentTimeMillis())
+                list[idx] = updatedAccount.withCounterFloor(list[idx]).copy(updatedAt = System.currentTimeMillis())
                 diskStore.commitListLocked(list)
             } else list
         }
@@ -263,7 +278,7 @@ class AccountStorage internal constructor(
             if (diskStore.isVaultLocked) return@withLock emptyList()
             val list = diskStore.loadOrCachedMutable()
             val idx = list.indexOfFirst { it.id == id }
-            if (idx >= 0 && list[idx].otpType == OtpType.HOTP) {
+            if (idx >= 0 && list[idx].otpType == OtpType.HOTP && list[idx].counter < Long.MAX_VALUE) {
                 list[idx] = list[idx].copy(counter = list[idx].counter + 1L, updatedAt = System.currentTimeMillis())
                 diskStore.commitListLocked(list)
             } else list
@@ -289,17 +304,18 @@ class AccountStorage internal constructor(
         diskStore.ioMutex.withLock {
             if (diskStore.isVaultLocked) return@withLock emptyList()
             val list = diskStore.loadOrCachedMutable()
-            list.find { it.id == id }?.let { securityPrefs.recordDeletedAccount(it) }
+            val removed = list.find { it.id == id }
             list.removeAll { it.id == id }
             TotpGenerator.clearCache()
-            diskStore.commitListLocked(list)
+            diskStore.commitListLocked(list).also {
+                if (getLastVaultError() == null && !isLocked()) removed?.let(securityPrefs::recordDeletedAccount)
+            }
         }
     }
 
     suspend fun importQrAccounts(incoming: List<TotpAccount>): Pair<Int, Int> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             if (diskStore.isVaultLocked) return@withLock 0 to 0
-            incoming.forEach { securityPrefs.clearDeletedTombstone(it) }
             val list = diskStore.loadOrCachedMutable()
             var added = 0
             var updated = 0
@@ -308,8 +324,11 @@ class AccountStorage internal constructor(
                 val idx = list.indexOfFirst { it.id == acc.id || it.normalizedFingerprint() == fp }
                 if (idx >= 0) {
                     val existing = list[idx]
-                    if (acc.updatedAt > existing.updatedAt) {
-                        list[idx] = acc.copy(id = existing.id)
+                    val merged = if (acc.updatedAt > existing.updatedAt) {
+                        acc.withCounterFloor(existing).copy(id = existing.id)
+                    } else existing.withCounterFloor(acc)
+                    if (merged != existing) {
+                        list[idx] = merged
                         updated++
                     }
                 } else {
@@ -318,6 +337,8 @@ class AccountStorage internal constructor(
                 }
             }
             diskStore.commitListLocked(list)
+            if (getLastVaultError() != null || isLocked()) return@withLock 0 to 0
+            incoming.forEach(securityPrefs::clearDeletedTombstone)
             added to updated
         }
     }
@@ -341,44 +362,15 @@ class AccountStorage internal constructor(
     suspend fun applyResolvedMerge(
         toAdd: List<TotpAccount>,
         toUpdate: List<TotpAccount>,
-        toRestore: List<TotpAccount>
+        toRestore: List<TotpAccount>,
+        expectedLocal: List<TotpAccount>? = null,
+        remoteTombstones: Set<String> = emptySet(),
+        confirmedDeletedIds: Set<String> = emptySet()
     ): ResolvedMergeResult = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
-            if (diskStore.isVaultLocked) {
-                return@withLock ResolvedMergeResult(0, 0, 0)
-            }
-            diskStore.savePreOpSnapshotLocked()
-            (toRestore + toAdd + toUpdate).forEach { securityPrefs.clearDeletedTombstone(it) }
-            val list = diskStore.loadOrCachedMutable()
-            var added = 0
-            var updated = 0
-            var restored = 0
-
-            fun upsert(acc: TotpAccount, isRestore: Boolean) {
-                val idKey = PullMergePlanner.AccountIdentityKey.fromAccount(acc)
-                val fp = acc.normalizedFingerprint()
-                val idx = list.indexOfFirst {
-                    it.id == acc.id || it.normalizedFingerprint() == fp || PullMergePlanner.AccountIdentityKey.fromAccount(it) == idKey
-                }
-                val now = System.currentTimeMillis()
-                if (idx >= 0) {
-                    val existing = list[idx]
-                    securityPrefs.clearDeletedTombstone(existing)
-                    list[idx] = acc.copy(id = existing.id, isPinned = acc.isPinned || existing.isPinned, updatedAt = now)
-                    updated++
-                } else {
-                    list.add(0, acc.copy(updatedAt = now))
-                    if (isRestore) restored++ else added++
-                }
-            }
-
-            toRestore.forEach { upsert(it, isRestore = true) }
-            toAdd.forEach { upsert(it, isRestore = false) }
-            toUpdate.forEach { upsert(it, isRestore = false) }
-
-            TotpGenerator.clearCache()
-            diskStore.commitListLocked(list)
-            ResolvedMergeResult(addedCount = added, updatedCount = updated, restoredCount = restored)
+            diskStore.commitMerge(
+                securityPrefs, toAdd, toUpdate, toRestore, expectedLocal, remoteTombstones, confirmedDeletedIds
+            )
         }
     }
 

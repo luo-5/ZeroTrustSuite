@@ -7,9 +7,9 @@ import java.util.Arrays
 
 /**
  * 中继底层安全 HTTP 传输层（供 RelayApiClient 内部复用，保持单文件紧凑 <= 420 行）。
- * - 强制禁止自动重定向并脱敏截断 Location；
+ * - 强制禁止自动重定向，不回显 Location；
  * - 校验 Header 防 CRLF/控制字符注入；
- * - 有界流读取（<= 16 MiB / 错误体 <= 64 KiB）；
+ * - 有界流读取（<= 16 MiB / 直接关闭错误流）；
  * - 同步密钥与准入密钥本地 CharArray 副本在 finally 中物理抹零
  *   （注：HttpURLConnection.setRequestProperty 仅接收 String，瞬态请求头字符串受限于 JDK API）。
  */
@@ -67,45 +67,25 @@ internal object RelayHttpTransport {
 
             if (bodyJson != null) {
                 val payloadBytes = bodyJson.toByteArray(Charsets.UTF_8)
-                conn.outputStream.use { os -> os.write(payloadBytes) }
+                try {
+                    conn.outputStream.use { os -> os.write(payloadBytes) }
+                } finally {
+                    payloadBytes.fill(0)
+                }
             }
 
             val code = conn.responseCode
-            if (code in 300..399) {
-                val safeLocation = RelayEndpointValidator.sanitizeErrorSummary(
-                    conn.getHeaderField("Location") ?: "<none>"
-                )
-                throw SecurityException(
-                    "安全拦截：已阻断 HTTP $code 重定向至 $safeLocation，防止认证凭据泄露"
-                )
+            if (code !in 200..299) {
+                conn.errorStream?.close()
+                if (code in 300..399) throw SecurityException(RelayErrors.status(code))
+                return HttpResponse(code, "")
             }
-
-            val contentLength = conn.contentLengthLong
-            if (contentLength > maxResponseBytes.toLong()) {
-                throw SecurityException(
-                    "响应声明体积 ($contentLength bytes) 超过安全上限 ($maxResponseBytes bytes)"
-                )
-            }
-
-            val body = if (code in 200..299) {
-                conn.inputStream.use { stream ->
-                    RelayEndpointValidator.readBoundedUtf8(stream, maxResponseBytes)
+            val body = conn.inputStream.use { stream ->
+                if (conn.contentLengthLong > maxResponseBytes.toLong()) {
+                    throw SecurityException("中继响应超过大小上限")
                 }
-            } else {
-                val errStream = conn.errorStream
-                if (errStream != null) {
-                    errStream.use { stream ->
-                        try {
-                            RelayEndpointValidator.readBoundedUtf8(stream, RelayEndpointValidator.MAX_ERROR_BODY_BYTES)
-                        } catch (_: SecurityException) {
-                            "HTTP $code (error body truncated)"
-                        }
-                    }
-                } else {
-                    "HTTP $code"
-                }
+                RelayEndpointValidator.readBoundedUtf8(stream, maxResponseBytes)
             }
-
             return HttpResponse(statusCode = code, body = body)
         } finally {
             if (keyCopy != null) Arrays.fill(keyCopy, '\u0000')

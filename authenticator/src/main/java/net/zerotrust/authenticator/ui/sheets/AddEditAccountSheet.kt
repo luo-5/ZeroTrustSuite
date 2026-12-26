@@ -1,5 +1,7 @@
 package net.zerotrust.authenticator.ui.sheets
 
+import net.zerotrust.ui.components.HardenSensitiveWindow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -73,6 +75,7 @@ fun AddOrEditAccountSheet(
         sheetState = sheetState,
         containerColor = colors.surface
     ) {
+        HardenSensitiveWindow()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,6 +109,8 @@ fun AddOrEditAccountSheet(
             if (!isEdit) {
                 OutlinedTextField(
                     value = secretKey,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    visualTransformation = PasswordVisualTransformation(),
                     onValueChange = { secretKey = it; errorMessage = null },
                     label = { Text("设置密钥 (Base32 或 otpauth://)") },
                     singleLine = true,

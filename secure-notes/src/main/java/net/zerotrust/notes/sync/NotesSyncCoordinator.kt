@@ -38,9 +38,17 @@ class NotesSyncCoordinator(
     fun getSyncKeyStore() = keyManager.syncKeyStore
 
     fun getHighWaterSeq(): Long {
-        val keyChars = keyManager.getFixedKeyChars()
+        if (repo.isLocked()) return 0L
+        val keyChars = try {
+            keyManager.getFixedKeyChars()
+        } catch (_: net.zerotrust.crypto.SyncKeyUnavailableException) {
+            return 0L
+        }
         return try {
-            NotesCloudSyncManager.readHighWaterSeq(rollbackStore, keyChars)
+            NotesCloudSyncManager.readHighWaterSeq(rollbackStore.forRelay(SyncNamespace.SECURE_NOTES, getServerUrl()), keyChars)
+        } catch (_: Exception) {
+            // The settings screen must still open if the previous endpoint is no longer usable.
+            0L
         } finally {
             Arrays.fill(keyChars, '\u0000')
         }
@@ -236,7 +244,6 @@ class NotesSyncCoordinator(
                     pushSnapshotToCloud(mergeCommit.plan.mergedNotes, mergeCommit.allDeleted).fold(
                         onSuccess = { pushed ->
                             repo.mutationMutex.withLock {
-                                if (effectiveRemoteDeleted.isNotEmpty()) repo.mergeDeletedNoteIds(effectiveRemoteDeleted)
                                 repo.saveSyncBaselineHashes(mergeCommit.plan.mergedNotes)
                             }
                             "，已同步新版本 #${pushed.seq}"
@@ -245,14 +252,7 @@ class NotesSyncCoordinator(
                     )
                 } else ""
 
-                val authoritativeNotes = repo.mutationMutex.withLock {
-                    repo.loadNotes()
-                }
-                val finalNotes = if (authoritativeNotes.isNotEmpty() || mergeCommit.plan.mergedNotes.isEmpty()) {
-                    authoritativeNotes
-                } else {
-                    mergeCommit.plan.mergedNotes
-                }
+                val finalNotes = repo.mutationMutex.withLock { repo.loadNotes() }
                 val baseMsg = if (mergeCommit.plan.conflictedCount > 0) {
                     "${sourceLabel}合并完成：共 ${finalNotes.size} 篇，自动分叉 ${mergeCommit.plan.conflictedCount} 篇冲突副本"
                 } else {
@@ -273,17 +273,21 @@ class NotesSyncCoordinator(
         restoreNoteIds: Set<String>
     ): NotesSyncActionOutcome {
         return repo.mutationMutex.withLock {
-            repo.savePreOpSnapshot()
-            if (restoreNoteIds.isNotEmpty()) repo.removeDeletedNoteIds(restoreNoteIds)
+            check(!repo.isLocked())
+            repo.savePreOpSnapshot().getOrThrow()
             val effectiveDeleted = (repo.getDeletedNoteIds() + session.remoteDeletedIds) - restoreNoteIds
             val latestLocal = repo.loadNotes()
             val plan = NotesMergePlanner.planMerge(
                 localNotes = latestLocal,
                 remoteNotes = session.remoteNotes,
                 deletedIds = effectiveDeleted,
-                baselineHashes = repo.getSyncBaselineHashes()
+                baselineHashes = repo.getSyncBaselineHashes(),
+                preserveDeletedEdits = false
             )
             repo.saveNotes(plan.mergedNotes)
+            check(!repo.isLocked() && repo.getLastVaultError() == null)
+            repo.mergeDeletedNoteIds(effectiveDeleted)
+            repo.removeDeletedNoteIds(restoreNoteIds)
             repo.saveSyncBaselineHashes(plan.mergedNotes)
             repo.preferences.setLastCloudSyncMs(System.currentTimeMillis())
             NotesSyncActionOutcome.Completed(

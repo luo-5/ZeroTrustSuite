@@ -53,6 +53,7 @@ fun AuthenticatorScreen(
     uiState: AuthUiState,
     viewModel: AuthenticatorViewModel
 ) {
+    HardenSensitiveWindow()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -227,7 +228,7 @@ fun AuthenticatorScreen(
                     if (uiState.accounts.isEmpty()) viewModel.postMessage("当前暂无可导出的账号")
                     else requireReAuth(ReAuthAction.EXPORT_PLAIN_QR) { viewModel.openSheet(AuthSheet.MigrationQrExport) }
                 },
-                onRestorePreOpSnapshot = viewModel::restorePreOpSnapshot,
+                onRestorePreOpSnapshot = { requireReAuth(ReAuthAction.RESTORE_VAULT, viewModel::restorePreOpSnapshot) },
                 onRequestResetCorruptVault = {
                     requireReAuth(ReAuthAction.RESET_CORRUPT_VAULT) { viewModel.clearVaultErrorAndReset() }
                 },
@@ -236,7 +237,7 @@ fun AuthenticatorScreen(
                         viewModel.postMessage("密钥格式无效，无法复制验证码")
                     } else {
                         if (uiState.isPrivacyMaskEnabled) viewModel.revealAccountTemporarily(account.id)
-                        SecureClipboard.copySensitiveText(context, displayIssuer, code, 30)
+                        SecureClipboard.copySensitiveText(context, "验证码", code, 30)
                         viewModel.postMessage("已复制 $displayIssuer 验证码（30秒后自动清除）")
                     }
                 },
@@ -317,7 +318,9 @@ fun AuthenticatorScreen(
             maxVersionsLimit = uiState.maxVersionsLimit,
             onRefresh = viewModel::refreshRemoteVersions,
             onBack = { viewModel.navigateTo(AuthRoute.SyncCenter) },
-            onConfirmRestore = viewModel::pullSelectedVersions
+            onConfirmRestore = { versions, historical ->
+                requireReAuth(ReAuthAction.RESTORE_VAULT) { viewModel.pullSelectedVersions(versions, historical) }
+            }
         )
 
         AuthRoute.NfcWizard -> AuthNfcScreen(
@@ -329,7 +332,9 @@ fun AuthenticatorScreen(
             onVerifyFallbackPin = viewModel::verifyPin,
             onBack = { viewModel.navigateTo(AuthRoute.Home) },
             onSyncKeyRestored = viewModel::notifySyncKeyChanged,
-            onCompactVaultAccountsRestored = viewModel::importNfcCompactAccounts
+            onCompactVaultAccountsRestored = { accounts ->
+                requireReAuth(ReAuthAction.RESTORE_VAULT) { viewModel.importNfcCompactAccounts(accounts) }
+            }
         )
 
         AuthRoute.SecurityCenter -> SecurityCenterScreen(
@@ -374,7 +379,9 @@ fun AuthenticatorScreen(
                     pinAttemptLimiter = viewModel.pinAttemptLimiter,
                     onVerifyFallbackPin = viewModel::verifyPin,
                     onCancel = viewModel::cancelConflictResolution,
-                    onApplyMerge = viewModel::applyResolvedMergePlan
+                    onApplyMerge = { add, update, restore ->
+                        requireReAuth(ReAuthAction.RESTORE_VAULT) { viewModel.applyResolvedMergePlan(add, update, restore) }
+                    }
                 )
             }
         }

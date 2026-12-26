@@ -78,7 +78,7 @@ internal fun KeyInvalidatedBanner(
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = "生物识别硬件密钥已失效",
+                text = "身份验证暂不可用",
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.onDangerContainer
             )
@@ -259,6 +259,7 @@ internal fun LockPinEntrySection(
         visualTransformation = if (pinVisible) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.NumberPassword,
+            autoCorrectEnabled = false,
             imeAction = ImeAction.Done
         ),
         keyboardActions = KeyboardActions(onDone = { if (enabled && pinInput.isNotEmpty()) onSubmit() }),

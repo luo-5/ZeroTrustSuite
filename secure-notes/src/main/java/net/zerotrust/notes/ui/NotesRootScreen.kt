@@ -1,5 +1,6 @@
 package net.zerotrust.notes.ui
 
+import net.zerotrust.ui.components.HardenSensitiveWindow
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +42,7 @@ fun NotesRootScreen(
     uiState: NotesUiState,
     viewModel: NotesViewModel
 ) {
+    HardenSensitiveWindow()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -142,6 +144,7 @@ fun NotesRootScreen(
         }
     }
 
+    if (uiState.finishingLock) return
     if (uiState.isLocked) {
         ZeroTrustLockScreen(
             activity = activity,
@@ -190,7 +193,9 @@ fun NotesRootScreen(
             uiState = uiState,
             viewModel = viewModel,
             snackbarHostState = snackbarHostState,
-            onImportBackupOrNote = { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
+            onImportBackupOrNote = {
+                requireReAuth(ReAuthAction.RESTORE_VAULT) { importLauncher.launch(arrayOf("*/*")) }
+            },
             onRequestReAuth = ::requireReAuth,
             onRequestPinSetupIfNeeded = ::requirePinSetupIfNeeded
         )
@@ -273,7 +278,9 @@ fun NotesRootScreen(
             maxVersionsLimit = uiState.maxVersionsLimit,
             onRefresh = viewModel::refreshRemoteVersions,
             onBack = { viewModel.navigateTo(NotesRoute.SyncCenter) },
-            onConfirmRestore = viewModel::pullSelectedVersions
+            onConfirmRestore = { versions, historical ->
+                requireReAuth(ReAuthAction.RESTORE_VAULT) { viewModel.pullSelectedVersions(versions, historical) }
+            }
         )
 
         NotesRoute.NfcWizard -> NfcColdBackupWizardScreen(
@@ -315,6 +322,7 @@ fun NotesRootScreen(
 
     NotesSheetsHost(
         uiState = uiState,
+        requireReAuth = ::requireReAuth,
         viewModel = viewModel,
         onLaunchSingleNoteExport = { snap, passChars ->
             viewModel.setPendingZtnoteExportTarget(snap, passChars)

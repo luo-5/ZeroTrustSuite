@@ -172,4 +172,20 @@ class NotePrivacySideChannelTest {
         locked = false
         assertFalse("跨锁定边界的旧代际异步结果必须被拒绝写入 UI", guard.isActive(gen1) { locked })
     }
+
+    @Test
+    fun lockedRowsHaveStablePositionAcrossSortModesAndHidePinAndColor() {
+        val visible = SecureNote(id = "c", title = "public", content = "example")
+        val hidden = visible.copy(id = "b", isLocked = true, isPinned = true, colorKey = "RED")
+        val earlier = hidden.copy(id = "a", title = "second", createdAt = 1, updatedAt = 1)
+        for (mode in NoteSortOrder.entries) {
+            val result = NotePrivacyPolicy.sortNotes(listOf(hidden, visible, earlier), mode, emptySet())
+            assertEquals(listOf("c", "a", "b"), result.map { it.id })
+        }
+        assertFalse(NotePrivacyPolicy.showAsPinned(hidden, emptySet()))
+        assertTrue(NotePrivacyPolicy.showAsPinned(hidden, setOf("b")))
+        assertFalse(NotePrivacyPolicy.matchesFilter(hidden, KeepDrawerSection.NOTES, null, "RED", "", emptySet()))
+        val state = net.zerotrust.notes.ui.NotesUiState(notes = listOf(hidden), customLabels = listOf("sample"))
+        assertTrue(state.locked().customLabels.isEmpty())
+    }
 }

@@ -34,13 +34,33 @@ internal object EnvelopeV3Parsing {
             raw.contains(ZeroTrustEnvelopeV3.ARMOR_HEADER) ||
             raw.contains("-----BEGIN ZEROTRUST ")
         ) {
-            return extractFromPemArmor(raw)
+            return checkJsonDepth(extractFromPemArmor(raw))
         }
 
         if (!raw.startsWith("{") || !raw.endsWith("}")) {
             throw IllegalArgumentException("Invalid envelope text: JSON object not found")
         }
-        return raw
+        return checkJsonDepth(raw)
+    }
+
+    // Bound recursive JSON parsing on Android and JVM without counting quoted delimiters.
+    private fun checkJsonDepth(json: String): String {
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (c in json) {
+            if (escaped) escaped = false
+            else if (quoted && c == '\\') escaped = true
+            else if (c == '"') quoted = !quoted
+            else if (!quoted) {
+                when (c) {
+                    '{', '[' -> require(++depth <= 32) { "Envelope nesting too deep" }
+                    '}', ']' -> require(--depth >= 0) { "Unbalanced envelope" }
+                }
+            }
+        }
+        require(!quoted && depth == 0) { "Truncated envelope" }
+        return json
     }
 
     private fun extractFromPemArmor(raw: String): String {

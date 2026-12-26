@@ -3,7 +3,7 @@ package net.zerotrust.authenticator.ui
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
+import net.zerotrust.sync.SyncOperation
 import net.zerotrust.authenticator.AccountStorage
 import net.zerotrust.authenticator.TotpAccount
 import net.zerotrust.authenticator.sync.AuthSyncCoordinator
@@ -17,6 +17,23 @@ internal class AuthViewModelSyncDelegate(
     private val uiState: MutableStateFlow<AuthUiState>,
     private val sessionGuard: VaultSessionGuard
 ) {
+    private val operation = SyncOperation(scope) {
+        val message = "操作未完成，请检查金库、密钥和本地存储后重试"
+        uiState.update { it.withSyncBusy(false, message, isError = true).copy(snackbarMessage = message) }
+    }
+
+    fun cancelPending() = operation.cancel()
+
+    private fun resetSyncContext() {
+        cancelPending()
+        uiState.update {
+            withSnapshotMeta(it.withSyncBusy(false, null).copy(
+                remoteVersions = emptyList(), totalVersionsOnServer = 0,
+                pendingMergeSession = null, route = if (it.route == AuthRoute.ConflictResolution) AuthRoute.Home else it.route
+            ))
+        }
+    }
+
     fun withSnapshotMeta(state: AuthUiState): AuthUiState = state.copy(
         canUndoLastSync = storage.hasPreOpSnapshot(),
         preOpSnapshotTimestampMs = storage.getPreOpSnapshotTimestamp(),
@@ -29,7 +46,7 @@ internal class AuthViewModelSyncDelegate(
     fun syncNow() {
         if (uiState.value.isSyncing || storage.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在与零知识盲中继同步...") }
             val outcome = syncCoordinator.syncNow()
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
@@ -40,7 +57,7 @@ internal class AuthViewModelSyncDelegate(
     fun refreshRemoteVersions() {
         if (storage.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在拉取云端版本列表...") }
             when (val res = syncCoordinator.fetchVersionList(limit = 20)) {
                 is VersionedBlindRelaySync.VersionListResult.Success -> {
@@ -70,7 +87,7 @@ internal class AuthViewModelSyncDelegate(
     ) {
         if (uiState.value.isSyncing || storage.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在下载并串行解密所选版本...") }
             val outcome = syncCoordinator.pullVersionsAndPlan(
                 selectedVersions = selected,
@@ -91,7 +108,7 @@ internal class AuthViewModelSyncDelegate(
     fun importZtbakText(rawText: String) {
         if (storage.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在验证并解密备份文件...") }
             val outcome = syncCoordinator.importZtbakText(rawText)
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
@@ -102,7 +119,7 @@ internal class AuthViewModelSyncDelegate(
     fun importNfcCompactAccounts(accounts: List<TotpAccount>) {
         if (storage.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在比对合并 NFC 冷备账号...") }
             val outcome = syncCoordinator.importNfcCompactAccounts(accounts)
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
@@ -118,7 +135,7 @@ internal class AuthViewModelSyncDelegate(
         if (storage.isLocked()) return
         val session = uiState.value.pendingMergeSession ?: return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在保存安全快照并合并...") }
             val outcome = syncCoordinator.applyResolvedMerge(session, toAdd, toUpdate, toRestore)
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
@@ -129,7 +146,7 @@ internal class AuthViewModelSyncDelegate(
     fun undoLastSync() {
         if (storage.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在从前置快照回滚...") }
             syncCoordinator.undoLastMerge().fold(
                 onSuccess = { restored ->
@@ -156,23 +173,23 @@ internal class AuthViewModelSyncDelegate(
 
     fun saveServerUrl(url: String): Result<String> {
         val res = syncCoordinator.saveServerUrl(url)
-        res.onSuccess { saved -> uiState.update { it.copy(serverUrl = saved) } }
+        res.onSuccess { resetSyncContext() }
         return res
     }
 
     fun resetDefaultServerUrl(): String {
         val def = syncCoordinator.resetDefaultServerUrl()
-        uiState.update { it.copy(serverUrl = def) }
+        resetSyncContext()
         return def
     }
 
     fun saveRelayAdmissionKey(chars: CharArray?) {
         storage.securityPrefs.saveRelayAdmissionKey(chars)
-        uiState.update { it.copy(hasRelayAdmissionKey = storage.securityPrefs.hasRelayAdmissionKey()) }
+        resetSyncContext()
     }
 
     fun notifySyncKeyChanged() {
-        uiState.update { withSnapshotMeta(it) }
+        resetSyncContext()
     }
 
     private fun handleSyncOutcome(

@@ -1,5 +1,7 @@
 package net.zerotrust.ui.nfc
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -181,6 +183,7 @@ fun NfcTapProgressSection(
             if (restoreNeedsPassphrase && !hasPendingRecoveredKey) {
                 OutlinedTextField(
                     value = restorePassphrase,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     onValueChange = onRestorePassphraseChange,
                     label = { Text("输入制作卡片时设置的恢复口令") },
                     enabled = !isBusy,

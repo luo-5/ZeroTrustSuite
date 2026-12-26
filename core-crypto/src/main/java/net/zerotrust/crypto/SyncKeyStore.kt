@@ -130,7 +130,7 @@ class SyncKeyStore internal constructor(
      * - 仅当 encryptedPrefKey 与 legacyPlainPrefKey 均不存在时才生成随机新密钥；
      * - 若 encryptedPrefKey 非空但解密失败（如锁屏、认证标签损坏、TEE 故障），严禁吞异常覆盖，直接抛出 SyncKeyUnavailableException。
      */
-    fun getOrCreateKeyChars(): CharArray {
+    fun getOrCreateKeyChars(): CharArray = synchronized(keyLock) {
         val encData = backing.getString(encryptedPrefKey)
         if (!encData.isNullOrBlank()) {
             val alreadyMigratedToV2 = backing.getBoolean(migratedToV2PrefKey, false)
@@ -191,9 +191,7 @@ class SyncKeyStore internal constructor(
             return legacyChars
         }
 
-        val freshChars = generateRandomSyncKeyChars()
-        saveKey(freshChars)
-        return freshChars
+        return rotateRandomKeyChars()
     }
 
     fun getOrCreateKey(): String {
@@ -229,7 +227,7 @@ class SyncKeyStore internal constructor(
         }
     }
 
-    fun saveKey(newKeyChars: CharArray): Boolean {
+    fun saveKey(newKeyChars: CharArray): Boolean = synchronized(keyLock) {
         val cleanChars = CharUtils.trimChars(newKeyChars)
         if (cleanChars.size < MIN_KEY_LENGTH) {
             Arrays.fill(cleanChars, '\u0000')
@@ -259,8 +257,14 @@ class SyncKeyStore internal constructor(
 
     fun rotateRandomKeyChars(): CharArray {
         val fresh = generateRandomSyncKeyChars()
-        saveKey(fresh)
-        return fresh
+        var saved = false
+        try {
+            saved = saveKey(fresh)
+            if (!saved) throw SyncKeyUnavailableException("无法保存同步密钥，请检查设备锁定状态与存储空间")
+            return fresh
+        } finally {
+            if (!saved) fresh.fill('\u0000')
+        }
     }
 
     fun rotateRandomKey(): String {
@@ -287,6 +291,9 @@ class SyncKeyStore internal constructor(
     }
 
     companion object {
+        // Different screens may open independent stores backed by the same preferences.
+        private val keyLock = Any()
+
         const val MIN_KEY_LENGTH = 6
         const val MIN_CUSTOM_KEY_LENGTH = 12
 

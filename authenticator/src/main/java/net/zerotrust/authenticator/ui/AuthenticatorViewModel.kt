@@ -58,20 +58,12 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             storage.vaultErrorFlow.collect { err -> _uiState.update { it.copy(vaultError = err) } }
         }
-        if (!_uiState.value.isLocked) {
-            val gen = sessionGuard.current()
-            viewModelScope.launch {
-                val loaded = storage.unlockAndLoadAccounts()
-                if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-                _uiState.update { syncDelegate.withSnapshotMeta(it.unlocked(loaded)) }
-            }
-        }
+        if (!_uiState.value.isLocked) onUnlocked()
     }
 
     private fun buildInitialState(): AuthUiState {
-        val app = getApplication<Application>()
         val prefs = storage.securityPrefs
-        val startLocked = prefs.shouldStartLocked(app)
+        val startLocked = prefs.shouldStartLocked()
         return AuthUiState(
             isInitialized = startLocked,
             isLocked = startLocked,
@@ -155,8 +147,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     override fun onCleared() {
-        pendingExportPayload = null
-        tempRevealJob?.cancel()
+        lockVaultNow()
         super.onCleared()
     }
 
@@ -171,10 +162,12 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
             postMessage("请先设置隐私 PIN 或启用生物识别后再锁定")
             return
         }
-        pendingExportPayload = null
         tempRevealJob?.cancel()
         sessionGuard.invalidateOnLock()
+        syncDelegate.cancelPending()
+        pendingExportPayload = null
         storage.lockVault()
+        net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
         _uiState.update { it.locked() }
     }
 
@@ -185,7 +178,10 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     ) {
         tempRevealJob?.cancel()
         sessionGuard.invalidateOnLock()
+        syncDelegate.cancelPending()
+        pendingExportPayload = null
         storage.lockVault()
+        net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
         _uiState.update {
             it.locked().copy(
                 biometricKeyInvalidated = true,
@@ -198,8 +194,12 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         autoLockController.reset()
         val gen = sessionGuard.current()
         viewModelScope.launch {
-            val loaded = storage.unlockAndLoadAccounts()
-            if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
+            val loaded = storage.unlockAndLoadAccounts { sessionGuard.current() == gen }
+            if (sessionGuard.current() != gen) return@launch
+            if (storage.isLocked()) {
+                _uiState.update { it.locked() }
+                return@launch
+            }
             _uiState.update { syncDelegate.withSnapshotMeta(it.unlocked(loaded)) }
         }
     }

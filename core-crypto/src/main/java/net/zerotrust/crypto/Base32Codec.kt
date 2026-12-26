@@ -8,27 +8,23 @@ import java.util.Locale
 object Base32Codec {
     private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
+    fun normalize(value: String): String = value
+        .filterNot { it.isWhitespace() || it == '-' }.trimEnd('=').uppercase(Locale.US)
+
     fun decode(encodedInput: String): ByteArray {
-        val encoded = encodedInput
-            .trim()
-            .replace("-", "")
-            .replace(" ", "")
-            .uppercase(Locale.US)
+        val encoded = normalize(encodedInput)
         if (encoded.isEmpty()) return ByteArray(0)
 
-        val cleanEncoded = encoded.trimEnd('=')
-        val outputLength = cleanEncoded.length * 5 / 8
+        require(encoded.all { it in ALPHABET }) { "Invalid Base32 secret" }
+        val outputLength = (encoded.length * 5L / 8).toInt()
         val result = ByteArray(outputLength)
 
         var buffer = 0
         var bitsLeft = 0
         var count = 0
 
-        for (c in cleanEncoded) {
+        for (c in encoded) {
             val charIndex = ALPHABET.indexOf(c)
-            if (charIndex < 0) {
-                throw IllegalArgumentException("Illegal Base32 character: $c")
-            }
             buffer = (buffer shl 5) or charIndex
             bitsLeft += 5
             if (bitsLeft >= 8) {

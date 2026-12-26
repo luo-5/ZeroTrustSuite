@@ -8,6 +8,9 @@ import java.util.Locale
  * 工业级 OTP URI 解析引擎 (完整支持 RFC 6238 TOTP 与 RFC 4226 HOTP，零 Android SDK 依赖)
  */
 object OtpUriParser {
+    private fun hasDecodedBytes(value: String): Boolean =
+        net.zerotrust.crypto.SecureBytes.use(Base32Codec.decode(value)) { it.isNotEmpty() }
+
     fun parseBatch(inputString: String): List<TotpAccount> {
         val trimmed = inputString.trim()
         if (GoogleMigrationParser.isMigrationUri(trimmed)) {
@@ -41,7 +44,7 @@ object OtpUriParser {
                 val decodedPath = try {
                     URLDecoder.decode(pathPart.replace("+", "%2B"), "UTF-8")
                 } catch (_: Exception) {
-                    pathPart
+                    return null
                 }
 
                 var pathIssuer = ""
@@ -61,7 +64,7 @@ object OtpUriParser {
                             val v = try {
                                 URLDecoder.decode(pair.substring(eqIdx + 1).replace("+", "%2B"), "UTF-8")
                             } catch (_: Exception) {
-                                pair.substring(eqIdx + 1)
+                                return null
                             }
                             params[k] = v.trim()
                         }
@@ -69,8 +72,8 @@ object OtpUriParser {
                 }
 
                 val secret = params["secret"]?.trim() ?: return null
-                val cleanSecret = secret.replace(" ", "").replace("-", "").trimEnd('=').uppercase(Locale.US)
-                if (cleanSecret.isEmpty() || Base32Codec.decode(cleanSecret).isEmpty()) return null
+                val cleanSecret = Base32Codec.normalize(secret)
+                if (cleanSecret.isEmpty() || !hasDecodedBytes(cleanSecret)) return null
 
                 val issuer = params["issuer"]?.ifBlank { pathIssuer } ?: pathIssuer
                 val rawDigits = params["digits"]?.toIntOrNull() ?: 6
@@ -83,7 +86,8 @@ object OtpUriParser {
                 val algorithm = when (algoParam) {
                     "SHA256", "HMACSHA256" -> "HmacSHA256"
                     "SHA512", "HMACSHA512" -> "HmacSHA512"
-                    else -> "HmacSHA1"
+                    "SHA1", "HMACSHA1", "" -> "HmacSHA1"
+                    else -> return null
                 }
 
                 TotpAccount(
@@ -102,10 +106,9 @@ object OtpUriParser {
         }
 
         // 兼容纯 Base32 密钥直接扫码或手动粘贴
-        val cleanSecret = trimmed.replace(" ", "").replace("-", "").trimEnd('=').uppercase(Locale.US)
+        val cleanSecret = Base32Codec.normalize(trimmed)
         return try {
-            val decoded = Base32Codec.decode(cleanSecret)
-            if (decoded.isNotEmpty() && cleanSecret.length >= 8) {
+            if (cleanSecret.length >= 8 && hasDecodedBytes(cleanSecret)) {
                 TotpAccount(
                     name = "导入账号",
                     issuer = "快速扫码",

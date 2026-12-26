@@ -136,7 +136,7 @@ internal fun LockedZtbakRecoveryBody(
                 Icon(if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
             }
         },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth()
     )
     Button(
@@ -170,7 +170,7 @@ internal fun LockedCloudKeyRecoveryBody(
                 Icon(if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, null)
             }
         },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         modifier = Modifier.fillMaxWidth()
     )
     Button(
@@ -198,6 +198,7 @@ internal fun LockedShamirRecoveryBody(
     if (shamirNeedsPassphrase && !hasRecoveredKey) {
         OutlinedTextField(
             value = shamirPassphrase,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             onValueChange = onPassphraseChange,
             label = { Text("输入 NFC Shamir 恢复口令") },
             singleLine = true,

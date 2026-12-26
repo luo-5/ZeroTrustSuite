@@ -198,7 +198,7 @@ fun SyncBackupCenterScreen(
                     }
 
                     OutlinedButton(
-                        onClick = onImportLocalBackup,
+                        onClick = { requireReAuth(ReAuthAction.RESTORE_VAULT, onImportLocalBackup) },
                         enabled = !summary.isSyncing,
                         modifier = Modifier.weight(1f)
                     ) {
@@ -253,7 +253,7 @@ fun SyncBackupCenterScreen(
                 Button(
                     onClick = {
                         showUndoConfirm = false
-                        onUndoLastSync()
+                        requireReAuth(ReAuthAction.RESTORE_VAULT, onUndoLastSync)
                     }
                 ) {
                     Text("确认撤销")

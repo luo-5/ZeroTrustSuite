@@ -42,7 +42,11 @@ object NotesMergePlanner {
         fun updateStr(s: String) {
             val bytes = s.toByteArray(Charsets.UTF_8)
             md.update(ByteBuffer.allocate(4).putInt(bytes.size).array())
-            md.update(bytes)
+            try {
+                md.update(bytes)
+            } finally {
+                bytes.fill(0)
+            }
         }
         fun updateBool(b: Boolean) {
             md.update(if (b) 1.toByte() else 0.toByte())
@@ -142,7 +146,8 @@ object NotesMergePlanner {
         remoteNotes: List<SecureNote>,
         deletedIds: Set<String> = emptySet(),
         currentTimeMs: Long = System.currentTimeMillis(),
-        baselineHashes: Map<String, String> = emptyMap()
+        baselineHashes: Map<String, String> = emptyMap(),
+        preserveDeletedEdits: Boolean = true
     ): LocalMergePlanResult {
         val validLocal = localNotes.filter { !it.isEffectivelyBlank() && it.id !in deletedIds }
         val validRemote = remoteNotes.filter { !it.isEffectivelyBlank() && it.id !in deletedIds }
@@ -213,6 +218,23 @@ object NotesMergePlanner {
         for (local in validLocal) {
             if (!remoteMap.containsKey(local.id)) {
                 mergedMap[local.id] = local
+            }
+        }
+
+        // 墓碑没有可比较的修改时间。删除原 ID，只有相对共同基线发生修改的内容才保留为副本。
+        // 派生出的 ID 在两端和重试时一致，显式跳过的历史记录不参与恢复。
+        if (preserveDeletedEdits && deletedIds.isNotEmpty()) {
+            for (note in localNotes + remoteNotes) {
+                if (note.id !in deletedIds || note.isEffectivelyBlank() || note.isTrashed) continue
+                val baseline = baselineHashes[note.id] ?: continue
+                val hash = computeContentHash(note)
+                if (hash == baseline) continue
+                val forkId = UUID.nameUUIDFromBytes("deleted-edit:${note.id}:$hash".toByteArray()).toString()
+                if (forkId in deletedIds || forkId in mergedMap) continue
+                val copy = note.copy(id = forkId, tags = (note.tags + "冲突副本").distinct())
+                mergedMap[forkId] = copy
+                forkedList.add(copy)
+                conflictedCount++
             }
         }
 

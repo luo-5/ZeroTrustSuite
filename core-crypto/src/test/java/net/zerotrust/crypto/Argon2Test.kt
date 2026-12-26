@@ -40,4 +40,21 @@ class Argon2Test {
             assertEquals(0.toByte(), b)
         }
     }
+
+    @Test
+    fun invalidParametersAreRejectedBeforeDerivation() {
+        val chars = CharArray(8) { 'a' }
+        val salt = ByteArray(16)
+        try {
+            for ((memory, rounds, lanes) in listOf(
+                Triple(1023, 1, 1), Triple(262145, 1, 1), Triple(1024, 21, 1), Triple(1024, 1, 17)
+            )) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    Argon2Kdf.deriveKey(chars, salt, rounds, memory, lanes).close()
+                }
+            }
+        } finally {
+            chars.fill(0.toChar())
+        }
+    }
 }

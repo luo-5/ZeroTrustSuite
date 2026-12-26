@@ -77,7 +77,7 @@ class NotesVaultRepository internal constructor(
             legacyV1KeyStoreManager = legacyVaultManager,
             purposeAad = PRE_OP_SNAPSHOT_AAD
         ),
-        initiallyLocked = NotesPreferences(context).shouldStartLocked(context)
+        initiallyLocked = NotesPreferences(context).shouldStartLocked()
     )
 
     private val diskStore = NotesVaultDiskStore(
@@ -139,20 +139,30 @@ class NotesVaultRepository internal constructor(
                 copy
             } ?: return@withLock false
 
-            val currentNotes = synchronized(diskStore.cacheLock) { diskStore.cachedNotes }
-                ?: diskStore.loadFromDiskInternal()
-            synchronized(diskStore.cacheLock) {
-                diskStore.sessionStrongDek?.close()
-                diskStore.sessionStrongDek = SecureBytes(pending.copyOf())
-            }
-            if (optionalPinForFallback != null && optionalPinForFallback.isNotEmpty()) {
-                preferences.saveStrongBioPinBackup(pending, optionalPinForFallback)
-            }
-            Arrays.fill(pending, 0.toByte())
+            try {
+                val currentNotes = synchronized(diskStore.cacheLock) { diskStore.cachedNotes }
+                    ?: diskStore.loadFromDiskInternal()
+                synchronized(diskStore.cacheLock) {
+                    if (diskStore.isVaultLocked) return@withLock false
+                    diskStore.sessionStrongDek?.close()
+                    diskStore.sessionStrongDek = SecureBytes(pending.copyOf())
+                }
+                if (optionalPinForFallback != null && optionalPinForFallback.isNotEmpty()) {
+                    preferences.saveStrongBioPinBackup(pending, optionalPinForFallback)
+                }
 
-            preferences.setStrongBiometricEnabled(true, wrappedFrame)
-            preferences.setAppStartupLockEnabled(true)
-            diskStore.persistVaultInternal(currentNotes)
+                if (!diskStore.persistVaultInternal(currentNotes, strong = true)) {
+                    synchronized(diskStore.cacheLock) {
+                        diskStore.sessionStrongDek?.close()
+                        diskStore.sessionStrongDek = null
+                    }
+                    return@withLock false
+                }
+                preferences.setStrongBiometricEnabled(true, wrappedFrame)
+                preferences.setAppStartupLockEnabled(true)
+            } finally {
+                pending.fill(0)
+            }
             true
         }
     }
@@ -161,19 +171,20 @@ class NotesVaultRepository internal constructor(
         diskStore.ioMutex.withLock {
             val currentNotes = synchronized(diskStore.cacheLock) { diskStore.cachedNotes }
                 ?: diskStore.loadFromDiskInternal()
+            if (!diskStore.persistVaultInternal(currentNotes, strong = false)) return@withLock false
             preferences.setStrongBiometricEnabled(false, null)
             synchronized(diskStore.cacheLock) {
                 diskStore.sessionStrongDek?.close()
                 diskStore.sessionStrongDek = null
             }
-            diskStore.persistVaultInternal(currentNotes)
             true
         }
     }
 
-    suspend fun unlockAndLoadNotes(): List<SecureNote> = withContext(Dispatchers.IO) {
+    suspend fun unlockAndLoadNotes(isCurrent: () -> Boolean = { true }): List<SecureNote> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             synchronized(diskStore.cacheLock) {
+                if (!isCurrent()) return@withLock emptyList()
                 diskStore.isVaultLocked = false
                 diskStore.cachedNotes?.let { return@withLock it }
             }
@@ -202,22 +213,26 @@ class NotesVaultRepository internal constructor(
         tombstones: Collection<String>
     ): List<SecureNote> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
-            if (tombstones.isNotEmpty()) {
-                preferences.mergeDeletedNoteIds(tombstones)
+            val deleted = preferences.getDeletedNoteIds() + tombstones
+            val clean = notes.filterNot { it.isEffectivelyBlank() || it.id in deleted }
+            synchronized(diskStore.cacheLock) { diskStore.isVaultLocked = false }
+            if (!diskStore.persistVaultInternal(clean, strong = false, recovering = true)) {
+                lockVault()
+                error("恢复写入失败，已保留原金库")
             }
-            val effectiveDeleted = preferences.getDeletedNoteIds()
-            val clean = notes.filterNot { it.isEffectivelyBlank() || it.id in effectiveDeleted }.toList()
             preferences.setStrongBiometricEnabled(false, null)
+            preferences.mergeDeletedNoteIds(tombstones)
             synchronized(diskStore.cacheLock) {
+                check(!diskStore.isVaultLocked) { "金库已锁定" }
                 diskStore.sessionStrongDek?.close()
                 diskStore.sessionStrongDek = null
-                diskStore.pendingStrongDek?.let { Arrays.fill(it, 0.toByte()) }
+                diskStore.pendingStrongDek?.fill(0)
                 diskStore.pendingStrongDek = null
-                diskStore.isVaultLocked = false
                 diskStore.lastCorruptError = null
-                diskStore.lastDiskWriteError = null
+                diskStore.cachedNotes = clean
+                diskStore.publishVaultError()
             }
-            diskStore.commitListLocked(clean)
+            clean
         }
     }
 

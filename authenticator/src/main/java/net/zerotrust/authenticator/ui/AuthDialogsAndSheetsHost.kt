@@ -97,10 +97,12 @@ internal fun PendingIntentImportDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    HardenSensitiveWindow()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("确认导入外部 2FA 令牌") },
+        title = {
+            HardenSensitiveWindow()
+            Text("确认导入外部 2FA 令牌")
+        },
         text = {
             Column(
                 modifier = Modifier

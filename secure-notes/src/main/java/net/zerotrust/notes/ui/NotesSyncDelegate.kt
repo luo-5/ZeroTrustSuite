@@ -3,7 +3,7 @@ package net.zerotrust.notes.ui
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
+import net.zerotrust.sync.SyncOperation
 import net.zerotrust.notes.NotesVaultRepository
 import net.zerotrust.notes.sync.DeletedNotesRecoverySession
 import net.zerotrust.notes.sync.NotesImportOutcome
@@ -20,7 +20,25 @@ internal class NotesSyncDelegate(
     private val uiState: MutableStateFlow<NotesUiState>,
     private val sessionGuard: NotesSessionGuard
 ) {
+    private val operation = SyncOperation(scope) {
+        val message = "操作未完成，请检查金库、密钥和本地存储后重试"
+        uiState.update { it.withSyncBusy(false, message, isError = true).copy(snackbarMessage = message) }
+    }
+
+    fun cancelPending() = operation.cancel()
+
+    private fun resetSyncContext() {
+        cancelPending()
+        uiState.update {
+            withSnapshotMeta(it.withSyncBusy(false, null).copy(
+                remoteVersions = emptyList(), totalVersionsOnServer = 0,
+                activeSheet = if (it.activeSheet is NotesSheet.DeletedNotesRecovery) NotesSheet.None else it.activeSheet
+            ))
+        }
+    }
+
     fun withSnapshotMeta(state: NotesUiState): NotesUiState = state.copy(
+        customLabels = if (state.isLocked) emptyList() else repo.getCustomLabels(),
         canUndoLastSync = repo.hasPreOpSnapshot(),
         preOpSnapshotTimestampMs = repo.getPreOpSnapshotTimestamp(),
         highWaterSeq = syncCoordinator.getHighWaterSeq(),
@@ -32,7 +50,7 @@ internal class NotesSyncDelegate(
     fun syncNow() {
         if (uiState.value.isSyncing || repo.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在与零知识盲中继同步...") }
             val outcome = syncCoordinator.syncNow()
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
@@ -43,7 +61,7 @@ internal class NotesSyncDelegate(
     fun refreshRemoteVersions() {
         if (repo.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在拉取云端版本列表...") }
             val res = syncCoordinator.fetchVersionList(limit = 20)
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
@@ -73,7 +91,7 @@ internal class NotesSyncDelegate(
     ) {
         if (uiState.value.isSyncing || repo.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在下载并串行解密所选版本...") }
             val outcome = syncCoordinator.pullVersionsAndPlan(
                 selectedVersions = selected,
@@ -97,7 +115,7 @@ internal class NotesSyncDelegate(
     ) {
         if (repo.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在恢复并合并所选记录...") }
             val outcome = syncCoordinator.applyDeletedNotesRecovery(session, restoreNoteIds)
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
@@ -108,7 +126,7 @@ internal class NotesSyncDelegate(
     fun importEncryptedText(rawText: String) {
         if (uiState.value.isSyncing || repo.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在校验并尝试本机密钥解密...") }
             val outcome = syncCoordinator.tryImportBackupOrNoteText(rawText, explicitPassphrase = null)
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
@@ -124,7 +142,7 @@ internal class NotesSyncDelegate(
             return
         }
         val gen = sessionGuard.current()
-        scope.launch {
+        val started = operation.launch {
             uiState.update {
                 val sheet = it.activeSheet as? NotesSheet.ImportPassphrase
                 if (sheet != null) it.copy(activeSheet = sheet.copy(isBusy = true, errorMessage = null))
@@ -138,12 +156,13 @@ internal class NotesSyncDelegate(
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
             handleImportOutcome(outcome)
         }
+        if (!started) passClone.fill('\u0000')
     }
 
     fun undoLastSync() {
         if (repo.isLocked()) return
         val gen = sessionGuard.current()
-        scope.launch {
+        operation.launch {
             uiState.update { it.withSyncBusy(true, "正在从前置快照回滚...") }
             val res = syncCoordinator.undoLastMerge()
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
@@ -170,23 +189,23 @@ internal class NotesSyncDelegate(
 
     fun saveServerUrl(url: String): Result<String> {
         val res = syncCoordinator.saveServerUrl(url)
-        res.onSuccess { saved -> uiState.update { it.copy(serverUrl = saved) } }
+        res.onSuccess { resetSyncContext() }
         return res
     }
 
     fun resetDefaultServerUrl(): String {
         val def = syncCoordinator.resetDefaultServerUrl()
-        uiState.update { it.copy(serverUrl = def) }
+        resetSyncContext()
         return def
     }
 
     fun saveRelayAdmissionKey(chars: CharArray?) {
         repo.preferences.saveRelayAdmissionKey(chars)
-        uiState.update { it.copy(hasRelayAdmissionKey = repo.preferences.hasRelayAdmissionKey()) }
+        resetSyncContext()
     }
 
     fun notifySyncKeyChanged() {
-        uiState.update { withSnapshotMeta(it) }
+        resetSyncContext()
     }
 
     private fun handleSyncOutcome(

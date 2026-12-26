@@ -82,4 +82,46 @@ class OtpUriParserTest {
         assertTrue(OtpUriParser.parseBatch("otpauth-migration://offline").isEmpty())
         assertTrue(OtpUriParser.parseBatch("   ").isEmpty())
     }
+
+    @Test
+    fun unicodeLabelsAndWrappedSecretsPreservePeriodAndAlgorithm() {
+        for (period in listOf(15, 60, 0, -1)) {
+            val account = OtpUriParser.parse(
+                "otpauth://totp/测试%3A演示%20A?secret=jbsw%09-y3dp%0A&algorithm=SHA512&digits=8&period=$period"
+            )!!
+            assertEquals("测试", account.issuer)
+            assertEquals("演示 A", account.name)
+            assertEquals("JBSWY3DP", account.secretKey)
+            assertEquals(if (period > 0) period else 30, account.period)
+            assertEquals(8, account.digits)
+            assertEquals("HmacSHA512", account.algorithm)
+        }
+        assertNull(OtpUriParser.parse("otpauth://totp/test?secret=MZXW6&algorithm=unsupported"))
+    }
+
+    @Test
+    fun migrationRejectsBrokenEncodingAndIncompleteRecordsWithoutPartialImports() {
+        val prefix = "otpauth-migration://offline?data="
+        assertTrue(OtpUriParser.parseBatch(prefix + "%").isEmpty())
+        val accounts = (1..35).map { TotpAccount(name = "item$it", issuer = "test", secretKey = "JBSWY3DP") }
+        val pages = GoogleMigrationParser.encodeMigrationUris(accounts)
+        assertEquals(accounts.map { it.name }, pages.flatMap(OtpUriParser::parseBatch).map { it.name })
+        val cutPage = java.net.URLDecoder.decode(pages.last().removePrefix(prefix), "UTF-8")
+        val raw = java.util.Base64.getDecoder().decode(cutPage)
+        try {
+            val cut = raw.copyOf(raw.size - 1)
+            try {
+                assertTrue(OtpUriParser.parseBatch(prefix + java.util.Base64.getEncoder().encodeToString(cut)).isEmpty())
+            } finally {
+                cut.fill(0)
+            }
+        } finally {
+            raw.fill(0)
+        }
+    }
+
+    @Test
+    fun unsupportedDisplayWidthUsesSixDigitFallback() {
+        assertEquals(6, TotpGenerator.generateTotpForCounter("JBSWY3DP", 1, digits = 10).length)
+    }
 }

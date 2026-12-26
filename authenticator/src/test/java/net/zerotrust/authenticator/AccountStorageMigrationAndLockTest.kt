@@ -220,4 +220,157 @@ class AccountStorageMigrationAndLockTest {
         val corruptFiles = dir.listFiles { _, name -> name.contains(".corrupt.") }
         assertTrue(corruptFiles.isNullOrEmpty())
     }
+
+    @Test
+    fun hotpProgressSurvivesDeduplicationStaleEditsAndQrImport() = runBlocking {
+        val storage = AccountStorage(tempFolder.newFolder(), FakeAesGcmVaultBackend(), createPrefs())
+        val current = TotpAccount(
+            name = "demo", issuer = "test", secretKey = "JBSWY3DP",
+            otpType = OtpType.HOTP, counter = 11, updatedAt = 10
+        )
+        val stale = current.copy(counter = 4, updatedAt = 20)
+        storage.saveAccounts(listOf(current, stale))
+        assertEquals(11L, storage.loadAccounts().single().counter)
+        storage.incrementHotpCounter(current.id)
+        storage.updateAccount(stale.copy(isPinned = true))
+        assertEquals(12L, storage.loadAccounts().single().counter)
+        storage.importQrAccounts(listOf(stale.copy(updatedAt = Long.MAX_VALUE)))
+        assertEquals(12L, storage.loadAccounts().single().counter)
+        storage.importQrAccounts(listOf(current.copy(counter = 15)))
+        assertEquals(15L, storage.loadAccounts().single().counter)
+        storage.applyResolvedMerge(listOf(stale), emptyList(), emptyList())
+        assertEquals(15L, storage.loadAccounts().single().counter)
+    }
+
+    @Test
+    fun failedSnapshotStopsMergeBeforeChangingVaultOrTombstones() = runBlocking {
+        val prefs = createPrefs()
+        val delegate = FakeAesGcmVaultBackend()
+        val backend = object : AccountStorage.VaultCipherBackend by delegate {
+            override fun writeV2(file: File, plainBytes: ByteArray, purposeAad: ByteArray) {
+                if (file.name == AccountStorage.PRE_MERGE_BACKUP_NAME) error("snapshot unavailable")
+                delegate.writeV2(file, plainBytes, purposeAad)
+            }
+        }
+        val storage = AccountStorage(tempFolder.newFolder(), backend, prefs)
+        val account = TotpAccount(name = "a", issuer = "test", secretKey = "MZXW6")
+        prefs.recordDeletedAccount(account)
+        val before = prefs.getDeletedTombstones()
+        val result = runCatching { storage.applyResolvedMerge(emptyList(), emptyList(), listOf(account)) }
+        assertTrue(result.isFailure)
+        assertTrue(storage.loadAccounts().isEmpty())
+        assertEquals(before, prefs.getDeletedTombstones())
+    }
+
+    @Test
+    fun stalePlanDoesNotUndoLocalEditsAndUndoRestoresPreMergeTombstones() = runBlocking {
+        val prefs = createPrefs()
+        val storage = AccountStorage(tempFolder.newFolder(), FakeAesGcmVaultBackend(), prefs)
+        val account = TotpAccount(name = "one", issuer = "demo", secretKey = "MZXW6")
+        storage.saveAccounts(listOf(account))
+        val plan = storage.loadAccounts()
+        storage.updateAccount(account.copy(name = "renamed"))
+        assertTrue(runCatching {
+            storage.applyResolvedMerge(listOf(account), emptyList(), emptyList(), plan, setOf("old"))
+        }.isFailure)
+        assertTrue(prefs.getDeletedTombstones().isEmpty())
+        assertEquals("renamed", storage.loadAccounts().single().name)
+        storage.applyResolvedMerge(emptyList(), emptyList(), emptyList(), storage.loadAccounts(), setOf("old"))
+        assertTrue(prefs.getDeletedTombstones().isNotEmpty())
+        storage.restorePreOpSnapshot().getOrThrow()
+        assertTrue(prefs.getDeletedTombstones().isEmpty())
+    }
+
+    @Test
+    fun lockWhileReadingDoesNotRepopulateCacheOrUndoLock() = runBlocking {
+        val dir = tempFolder.newFolder()
+        val backend = FakeAesGcmVaultBackend()
+        val prefs = createPrefs()
+        val storage = AccountStorage(dir, backend, prefs)
+        storage.saveAccount(TotpAccount(name = "a", issuer = "test", secretKey = "MZXW6"))
+        storage.savePreOpSnapshot().getOrThrow()
+        lateinit var reader: AccountStorage
+        val pause = object : AccountStorage.VaultCipherBackend by backend {
+            override fun readMigrating(file: File, purposeAad: ByteArray): Pair<ByteArray, Boolean> {
+                val result = backend.readMigrating(file, purposeAad)
+                reader.lockVault()
+                return result
+            }
+        }
+        reader = AccountStorage(dir, pause, prefs)
+        assertTrue(reader.loadAccounts().isEmpty())
+        assertFalse(reader.debugHasInMemoryAccounts())
+        reader = AccountStorage(dir, pause, prefs)
+        assertTrue(reader.restorePreOpSnapshot().isFailure)
+        assertTrue(reader.isLocked())
+        assertFalse(reader.debugHasInMemoryAccounts())
+        storage.lockVault()
+        assertTrue(storage.unlockAndLoadAccounts { false }.isEmpty())
+        assertTrue(storage.isLocked())
+        assertEquals(1, storage.unlockAndLoadAccounts().size)
+    }
+
+    @Test
+    fun startupLockSurvivesRecreationRegardlessOfCredentialAvailability() {
+        val prefs = createPrefs()
+        assertFalse(prefs.shouldStartLocked())
+        prefs.setStartupLockEnabled(true)
+        assertTrue(prefs.shouldStartLocked())
+    }
+
+    @Test
+    fun remoteDeletionRequiresConfirmationAndIsReversible() = runBlocking {
+        val prefs = createPrefs()
+        val storage = AccountStorage(tempFolder.newFolder(), FakeAesGcmVaultBackend(), prefs)
+        val account = TotpAccount(name = "local", issuer = "demo", secretKey = "MZXW6")
+        storage.saveAccounts(listOf(account))
+        val markers = setOf(account.legacyNormalizedFingerprint())
+        val plan = net.zerotrust.authenticator.sync.AuthSyncCoordinator.PendingMergeSession(
+            "sync", emptyList(), emptyList(), markers, true, storage.loadAccounts()
+        )
+        assertEquals(listOf(account), plan.remoteDeletions)
+        assertTrue(plan.copy(pushMergedToCloudAfterApply = false).remoteDeletions.isEmpty())
+        assertTrue(plan.copy(autoResolvedCandidates = listOf(account)).remoteDeletions.isEmpty())
+        val ids = setOf(account.id)
+        storage.applyResolvedMerge(emptyList(), emptyList(), emptyList(), plan.localAtPlan, markers, ids)
+        assertTrue(storage.loadAccounts().isEmpty())
+        assertTrue(account.tombstoneIdHash() in prefs.getDeletedTombstones())
+        storage.restorePreOpSnapshot().getOrThrow()
+        storage.applyResolvedMerge(emptyList(), emptyList(), listOf(account), plan.localAtPlan, markers, ids)
+        assertEquals(account.id, storage.loadAccounts().single().id)
+        assertTrue(prefs.getDeletedTombstones().isEmpty())
+    }
+
+    @Test
+    fun failedVaultWriteKeepsOldCacheTombstonesAndRecoverySettings() = runBlocking {
+        val prefs = createPrefs()
+        val delegate = FakeAesGcmVaultBackend()
+        var reject = false
+        val backend = object : AccountStorage.VaultCipherBackend by delegate {
+            override fun writeV2(file: File, plainBytes: ByteArray, purposeAad: ByteArray) {
+                if (reject && file.name == AccountStorage.VAULT_FILE_NAME) error("storage unavailable")
+                delegate.writeV2(file, plainBytes, purposeAad)
+            }
+        }
+        val dir = tempFolder.newFolder()
+        val storage = AccountStorage(dir, backend, prefs)
+        val account = TotpAccount(name = "one", issuer = "test", secretKey = "MZXW6")
+        storage.saveAccounts(listOf(account))
+        reject = true
+        assertTrue(runCatching {
+            storage.applyResolvedMerge(emptyList(), listOf(account.copy(name = "changed")), emptyList(),
+                remoteTombstones = setOf("remote"))
+        }.isFailure)
+        assertEquals(listOf(account), storage.loadAccounts())
+        assertTrue(prefs.getDeletedTombstones().isEmpty())
+        assertTrue(storage.restorePreOpSnapshot().isFailure)
+        storage.lockVault()
+        prefs.setStrongBiometricEnabled(true, byteArrayOf(1))
+        assertTrue(runCatching { storage.recoverVaultFromLockedState(emptyList(), setOf("remote")) }.isFailure)
+        assertTrue(storage.isLocked())
+        assertTrue(prefs.isStrongBiometricEnabled())
+        assertFalse(storage.debugHasInMemoryAccounts())
+        assertTrue(prefs.getDeletedTombstones().isEmpty())
+        assertEquals(listOf(account), AccountStorage(dir, delegate, createPrefs()).loadAccounts())
+    }
 }

@@ -82,7 +82,9 @@ internal object AuthLockedRecoveryExecutor {
                     )
                 )
 
-            runCatching { keyManager.syncKeyStore.saveKey(keyClone) }
+            if (!keyManager.syncKeyStore.saveKey(keyClone)) {
+                return Result.failure(IllegalStateException("同步密钥保存失败，未覆盖本地金库"))
+            }
             val recovered = storage.recoverVaultFromLockedState(
                 accounts = finalAccounts,
                 tombstones = remoteTombstones

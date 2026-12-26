@@ -71,14 +71,13 @@ internal class NotesVaultDiskStore(
 
     fun commitListLocked(list: List<SecureNote>): List<SecureNote> {
         val clean = list.toList()
+        if (!persistVaultInternal(clean)) return synchronized(cacheLock) { cachedNotes.orEmpty() }
         synchronized(cacheLock) {
+            if (isVaultLocked) return emptyList()
             cachedNotes = clean
-            if (clean.isNotEmpty()) {
-                lastCorruptError = null
-                publishVaultError()
-            }
+            lastCorruptError = null
+            publishVaultError()
         }
-        persistVaultInternal(clean)
         return clean
     }
 
@@ -89,6 +88,7 @@ internal class NotesVaultDiskStore(
                     getOrCreateHardwareDek()
                 }
                 synchronized(cacheLock) {
+                    if (isVaultLocked) return emptyList()
                     lastCorruptError = null
                     cachedNotes = emptyList()
                     publishVaultError()
@@ -96,7 +96,7 @@ internal class NotesVaultDiskStore(
                 emptyList()
             } catch (e: Exception) {
                 synchronized(cacheLock) {
-                    if (isAuthOrLockException(e)) {
+                    if (KeystoreBlobStore.isKeyAccessFailure(e)) {
                         cachedNotes = null
                         isVaultLocked = true
                         lastCorruptError = null
@@ -123,6 +123,7 @@ internal class NotesVaultDiskStore(
             }
             val cleaned = trashPurge.keptNotes.toList()
             synchronized(cacheLock) {
+                if (isVaultLocked) return emptyList()
                 lastCorruptError = null
                 cachedNotes = cleaned
                 publishVaultError()
@@ -144,7 +145,7 @@ internal class NotesVaultDiskStore(
             }
             emptyList()
         } catch (e: Exception) {
-            if (isAuthOrLockException(e)) {
+            if (KeystoreBlobStore.isKeyAccessFailure(e)) {
                 synchronized(cacheLock) {
                     cachedNotes = null
                     isVaultLocked = true
@@ -180,6 +181,7 @@ internal class NotesVaultDiskStore(
             return try {
                 AeadCipher.decrypt(payload, dek, NotesVaultRepository.STRONG_VAULT_AAD) to false
             } catch (e: Exception) {
+                if (isVaultLocked || dek.isDestroyed) throw SecurityException("金库已锁定", e)
                 val backup = KeystoreBlobStore.isolateCorruptFile(vaultFile)
                 throw VaultCorruptException("强生物识别内层笔记密文校验未通过", backupFile = backup, cause = e)
             }
@@ -193,10 +195,20 @@ internal class NotesVaultDiskStore(
         val plainBytes = try {
             AeadCipher.decrypt(innerCipherBytes, dek, innerAad)
         } catch (e: Exception) {
+            if (isVaultLocked || dek.isDestroyed) throw SecurityException("金库已锁定", e)
             val backup = KeystoreBlobStore.isolateCorruptFile(vaultFile)
             throw VaultCorruptException("内层笔记密文校验未通过", backupFile = backup, cause = e)
         }
         return plainBytes to (outerMigrated || !isInnerV2)
+    }
+
+    private fun installSessionDek(dek: SecureBytes): SecureBytes = synchronized(cacheLock) {
+        if (isVaultLocked) {
+            dek.close()
+            throw SecurityException("金库已锁定")
+        }
+        sessionDek = dek
+        dek
     }
 
     private fun getOrCreateHardwareDek(): SecureBytes {
@@ -211,7 +223,7 @@ internal class NotesVaultDiskStore(
                 cipherBackend.writeVaultV2(hardwareDekFile, dekBytes, NotesVaultRepository.VAULT_PURPOSE_AAD)
             }
             val dek = SecureBytes(dekBytes)
-            synchronized(cacheLock) { sessionDek = dek }
+            installSessionDek(dek)
             return dek
         }
 
@@ -236,10 +248,10 @@ internal class NotesVaultDiskStore(
                 } finally {
                     Arrays.fill(dekCopy, 0.toByte())
                 }
-                synchronized(cacheLock) { sessionDek = migratedDek }
+                installSessionDek(migratedDek)
                 return migratedDek
             } catch (e: Exception) {
-                if (isAuthOrLockException(e)) throw SecurityException(e.message, e)
+                if (KeystoreBlobStore.isKeyAccessFailure(e)) throw SecurityException(e.message, e)
                 if (vaultFile.exists()) {
                     KeystoreBlobStore.isolateCorruptFile(vaultFile)
                     throw VaultCorruptException("历史生物识别密钥迁移失败，已保护性锁定原金库文件", cause = e)
@@ -259,7 +271,7 @@ internal class NotesVaultDiskStore(
         return try {
             cipherBackend.writeVaultV2(hardwareDekFile, randomBytes, NotesVaultRepository.VAULT_PURPOSE_AAD)
             val dek = SecureBytes(randomBytes.copyOf())
-            synchronized(cacheLock) { sessionDek = dek }
+            installSessionDek(dek)
             dek
         } finally {
             Arrays.fill(randomBytes, 0.toByte())
@@ -271,15 +283,20 @@ internal class NotesVaultDiskStore(
         return Base64.getMimeDecoder().decode(metaJson.getString("salt").trim())
     }
 
-    fun persistVaultInternal(notes: List<SecureNote>) {
-        if (isVaultLocked) return
-        if (lastCorruptError != null && notes.isEmpty()) return
+    fun persistVaultInternal(
+        notes: List<SecureNote>,
+        strong: Boolean = preferences.isStrongBiometricEnabled(),
+        recovering: Boolean = false
+    ): Boolean {
+        if (isVaultLocked) return false
+        if (!recovering && lastCorruptError != null && notes.isEmpty()) return false
         var plainBytes: ByteArray? = null
         try {
             val jsonArray = JSONArray().apply { notes.forEach { put(it.toJson()) } }
             plainBytes = jsonArray.toString().toByteArray(Charsets.UTF_8)
             val strongDek = synchronized(cacheLock) { sessionStrongDek }
-            if (preferences.isStrongBiometricEnabled() && strongDek != null && !strongDek.isDestroyed) {
+            if (strong) {
+                if (strongDek == null || strongDek.isDestroyed) throw SecurityException("强认证会话已结束")
                 val enc = AeadCipher.encryptV2(plainBytes, strongDek, NotesVaultRepository.STRONG_VAULT_AAD)
                 KeystoreBlobStore.writeAtomicRawBytes(vaultFile, wrapStrongFrame(enc))
             } else {
@@ -289,9 +306,11 @@ internal class NotesVaultDiskStore(
             }
             lastDiskWriteError = null
             publishVaultError()
+            return true
         } catch (e: Exception) {
             lastDiskWriteError = "笔记金库磁盘写入失败 (${e.message ?: e.javaClass.simpleName})"
             publishVaultError()
+            return false
         } finally {
             plainBytes?.let { Arrays.fill(it, 0.toByte()) }
         }
@@ -317,6 +336,7 @@ internal class NotesVaultDiskStore(
 
     suspend fun restorePreOpSnapshot(): Result<Int> = withContext(Dispatchers.IO) {
         ioMutex.withLock {
+            if (isVaultLocked) return@withLock Result.failure(SecurityException("金库已锁定"))
             if (!hasPreOpSnapshot()) {
                 return@withLock Result.failure(FileNotFoundException("未找到可用的操作前加密快照"))
             }
@@ -329,16 +349,15 @@ internal class NotesVaultDiskStore(
                 }
                 plainBytes = bytes
                 val unpacked = SyncManager.parseInnerVaultPayload(bytes)
+                check(persistVaultInternal(unpacked.notes, recovering = true)) { "快照还原未写入磁盘" }
                 preferences.savePreSyncDeletedIdsSnapshot(unpacked.deletedIds)
                 preferences.restorePreSyncDeletedIdsSnapshot()
                 synchronized(cacheLock) {
+                    if (isVaultLocked) throw SecurityException("金库已锁定")
                     cachedNotes = unpacked.notes
-                    isVaultLocked = false
                     lastCorruptError = null
-                    lastDiskWriteError = null
                     publishVaultError()
                 }
-                persistVaultInternal(unpacked.notes)
                 Result.success(unpacked.notes.size)
             } catch (e: Exception) {
                 Result.failure(e)
@@ -370,23 +389,6 @@ internal class NotesVaultDiskStore(
                 publishVaultError()
             }
         }
-    }
-
-    private fun isAuthOrLockException(e: Throwable): Boolean {
-        var cur: Throwable? = e
-        while (cur != null) {
-            if (cur is SecurityException) return true
-            val name = cur.javaClass.name
-            val msg = cur.message.orEmpty()
-            if (name.contains("UserNotAuthenticated") ||
-                name.contains("KeyPermanentlyInvalidated") ||
-                msg.contains("not authenticated", ignoreCase = true)
-            ) {
-                return true
-            }
-            cur = cur.cause
-        }
-        return false
     }
 
     private fun parseNotesJsonArray(bytes: ByteArray): List<SecureNote> {

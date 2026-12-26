@@ -26,9 +26,13 @@
     public static ** valueOf(java.lang.String);
 }
 
-# Strip debug/verbose/info Android logs in release builds
+# Strip Android log output in release builds
 -assumenosideeffects class android.util.Log {
     public static int d(...);
     public static int v(...);
     public static int i(...);
+    public static int w(...);
+    public static int e(...);
+    public static int wtf(...);
+    public static int println(...);
 }

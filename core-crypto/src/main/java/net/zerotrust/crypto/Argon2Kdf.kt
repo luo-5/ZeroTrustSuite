@@ -37,6 +37,11 @@ object Argon2Kdf {
         parallelism: Int = DEFAULT_PARALLELISM,
         keyLength: Int = DEFAULT_KEY_LENGTH
     ): SecureBytes {
+        // Includes the full historical PIN parameter range. V3 envelopes apply tighter limits.
+        require(memoryKb in 1024..262144 && iterations in 1..20 && parallelism in 1..16) {
+            "Argon2 parameters outside the supported range"
+        }
+        require(keyLength in 4..1024) { "Invalid derived key length" }
         val passwordBytes = CharUtils.charsToUtf8Bytes(passwordChars)
         return try {
             val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
@@ -51,8 +56,14 @@ object Argon2Kdf {
             generator.init(params)
 
             val outputKey = ByteArray(keyLength)
-            generator.generateBytes(passwordBytes, outputKey, 0, outputKey.size)
-            SecureBytes(outputKey)
+            var success = false
+            try {
+                generator.generateBytes(passwordBytes, outputKey, 0, outputKey.size)
+                SecureBytes(outputKey).also { success = true }
+            } finally {
+                if (!success) outputKey.fill(0)
+                params.clear()
+            }
         } finally {
             Arrays.fill(passwordBytes, 0.toByte())
         }

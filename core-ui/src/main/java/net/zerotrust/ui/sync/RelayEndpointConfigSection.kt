@@ -1,5 +1,7 @@
 package net.zerotrust.ui.sync
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -98,6 +100,7 @@ internal fun RelayEndpointConfigSection(
     )
     OutlinedTextField(
         value = relayKeyInput,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
         onValueChange = onRelayKeyInputChange,
         label = {
             Text(if (hasRelayAdmissionKey) "已配置准入密钥（输入以更新）" else "输入服务端准入密钥")

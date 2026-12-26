@@ -7,12 +7,12 @@
 
 ## Overall Checklist
 
-- [ ] **Phase 1: Deep Bug-Hunt (`docs/codex/BUG_HUNT_CHECKLIST.md`)**
-  - [ ] Target 1: Concurrency, Sync Merge & State Consistency
-  - [ ] Target 2: Lifecycle, Lock Screen & Anti-Lockout Recovery Paths (incl. keyboard/window sweep)
-  - [ ] Target 3: Malformed Inputs, Parsers, Codecs & NFC Robustness
-  - [ ] Target 4: Relay Client & Server v4.1 Protocol Alignment
-  - [ ] Target 5: Privacy Side-Channel & Memory Hygiene Audit
+- [x] **Phase 1: Deep Bug-Hunt (`docs/codex/BUG_HUNT_CHECKLIST.md`)**
+  - [x] Target 1: Concurrency, Sync Merge & State Consistency
+  - [x] Target 2: Lifecycle, Lock Screen & Anti-Lockout Recovery Paths (incl. keyboard/window sweep)
+  - [x] Target 3: Malformed Inputs, Parsers, Codecs & NFC Robustness
+  - [x] Target 4: Relay Client & Server v4.1 Protocol Alignment
+  - [x] Target 5: Privacy Side-Channel & Memory Hygiene Audit
 - [ ] **Phase 2 (P0 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
   - [ ] Wave 1: Relay Node Health Probe & Multi-Node Profile Switching
   - [ ] Wave 2: Mainstream 2FA Importer (Aegis / 2FAS / Ente / URI) & Compatible Exporter
@@ -28,9 +28,33 @@
 
 ## Bug-Hunt Ledger (Phase 1)
 
+P1 refers to the Phase 1 commit in the completion log. The five targets above cover the specified functional regressions, compatibility fixtures and defensive requirements using JVM, mock and loopback tests. No production endpoint or physical tag was used. This work excludes offensive testing and independent vulnerability research.
+
+Device verification remains open for Android Keystore invalidation and biometric re-enrollment, rotation and process death during SAF and NFC workflows, keyboard behavior and window flags, clipboard timeout, real NTAG capacity and the minified apps on hardware.
+
 | ID | Severity | Module / File | Root Cause | Fix Summary | Regression Test | Commit |
 | --- | --- | --- | --- | --- | --- | --- |
-| *(to be filled by Codex)* | | | | | | |
+| P1-01 | High | AccountStorage / PullMergePlanner | Stale QR rows, deduplication and edits could reduce an HOTP counter. A locally advanced counter did not trigger upload. | Preserve the maximum per matching HOTP configuration and include local-only changes in upload decisions. | hotpProgressSurvivesDeduplicationStaleEditsAndQrImport, localHotpAheadRequiresUploadAndLegacyMarkersRemainRecognized | P1 |
+| P1-02 | High | AccountMergeCommit / AuthSyncCoordinator | A stale plan or failed snapshot could still replace newer data. Deletion metadata changed before undo captured it. | Compare the planned state under the vault mutex, require the snapshot and write the vault before updating markers. | failedSnapshotStopsMergeBeforeChangingVaultOrTombstones, stalePlanDoesNotUndoLocalEditsAndUndoRestoresPreMergeTombstones | P1 |
+| P1-03 | High | PullMergePlanner / ConflictResolutionScreen | A remote-only deletion could be silently re-uploaded by a device with a live row. | Match old and hashed markers. Ask the user to keep or remove the row during two-way sync. Historical imports never retire a live local row implicitly. | remoteDeletionRequiresConfirmationAndIsReversible | P1 |
+| P1-04 | High | NotesMergePlanner | Deletion filtering discarded concurrent edits. | Retire the deleted ID. Preserve changes from a known baseline in a deterministic conflict copy even when timestamps tie. | deletionRetiresOriginalIdButPreservesConcurrentChanges | P1 |
+| P1-05 | High | NotesBackupImportProcessor / NotesSyncCoordinator | Remote deletions depended on a later push. An empty local list could be replaced with an older list. | Persist markers after the snapshot and successful local write. Use the latest list even when empty. | mergeKeepsTombstonesEvenWhenCloudWriteIsStillPending | P1 |
+| P1-06 | High | SyncOperation / both sync delegates | Work could outlive a lock or a key or endpoint change. Exceptions could leave busy state set. | Cancel obsolete operations, clear outstanding choices and guard result publication. | changingSessionCancelsInFlightSyncAndAllowsFreshWork, snapshotFailureStopsBusyStateAndDoesNotPreventRetry | P1 |
+| P1-07 | High | RollbackStateStore / VersionedBlindRelaySync | Two relays shared one watermark. A second equal sequence could replace the accepted hash. | Bind legacy state to the original normalized endpoint, scope other nodes separately and keep the first accepted hash. | relaySwitchSeparatesWatermarksAndAdoptsOriginalKeys, concurrentEqualSequenceCommitKeepsFirstAcceptedHash, failedPushDoesNotAdvanceSequenceOrReplaceLastHash | P1 |
+| P1-08 | High | Both vault repositories and disk stores | A pending read, queued unlock or undo could repopulate a locked session. | Recheck session generation, lock and cache ownership at publication. Close unused session keys. | lockWhileReadingDoesNotRepopulateCacheOrUndoLock, lockingDuringKeyReadOrUndoLeavesSessionEmptyAndVaultIntact | P1 |
+| P1-09 | High | Both vault repositories | Failed writes could publish cache changes or clear the strong binding during recovery. | Delay metadata and cache changes until persistence succeeds. On recovery failure retain lock and original settings. | failedVaultWriteKeepsOldCacheTombstonesAndRecoverySettings, failedRecoveryKeepsLockAndPreviousDeletionState | P1 |
+| P1-10 | High | KeystoreBlobStore | Key invalidation and unavailable hardware could follow the corruption quarantine path. | Classify key access failures separately and keep the original encrypted file in place. | unavailableKeyLeavesHealthyFileInPlaceWithoutCorruptionCopies | P1 |
+| P1-11 | High | AuthSecurityPreferences / NotesPreferences / lock UI | Stored startup lock depended on current credential availability. | Honor the stored setting after recreation and direct the user to authenticated recovery. | startupLockSurvivesRecreationRegardlessOfCredentialAvailability in both apps | P1 |
+| P1-12 | High | SyncKeyStore / locked recovery | Unsaved generated keys could be reported as active. Concurrent first access could create multiple keys. | Serialize creation across stores, surface failed writes, wipe uncommitted buffers and stop a failed key replacement. | unsavedKeyIsNeverReportedAsCreatedOrRotated, concurrentFirstUseCreatesOneKeyAcrossStores | P1 |
+| P1-13 | Medium | Compose inputs and secondary windows | Relay and other secret inputs lacked password keyboard options. Secondary windows did not all apply hardening. | Set password or numeric password mode with corrections disabled. Harden dialog and sheet content. Route destructive restore and plaintext export actions through reauthentication. | SensitiveUiContractTest | P1 |
+| P1-14 | Medium | GoogleMigrationParser | Invalid percent escapes could throw. Truncated messages could return partial batches. | Reject incomplete records, invalid encodings and out-of-range fields consistently. | migrationRejectsBrokenEncodingAndIncompleteRecordsWithoutPartialImports | P1 |
+| P1-15 | Medium | OtpUriParser / TotpGenerator | Whitespace normalization differed by entry point and unsupported algorithms defaulted to SHA1. Invalid display widths were inconsistent. | Unify Base32 normalization, reject unsupported algorithms and use a six-digit fallback for bad widths. | unicodeLabelsAndWrappedSecretsPreservePeriodAndAlgorithm, unsupportedDisplayWidthUsesSixDigitFallback | P1 |
+| P1-16 | Medium | Argon2Kdf / EnvelopeV3Parsing | Generic KDF parameters and JSON depth had no matching input bounds. | Check supported ranges before allocating and count unquoted delimiters before parsing. | invalidParametersAreRejectedBeforeDerivation, envelopeDepthCountsOnlyUnquotedDelimiters | P1 |
+| P1-17 | Medium | NfcCompactVaultCodec | The estimate accepted a card too small for the minimum slice. | Use the same minimum in the encoder and the estimate. | estimatedPayloadHonorsShortAndLongNdefOverheadAndMinimumSliceSize | P1 |
+| P1-18 | Medium | RelayApiClient / RelayHttpTransport | HTTP errors could reflect server text and an incomplete version list could look like an empty vault. | Use local messages, close failed responses, distinguish 404 cases and require a complete list. | RelayStatusTest | P1 |
+| P1-19 | High | Relay index and version storage | Stale indexes could retain incomplete records and early pruning could lose history when a write failed. | Reconcile the index with file metadata, skip incomplete records, order numeric suffixes and defer pruning until successful writes. | test_index_reconciles_partial_files_and_interrupted_updates, test_version_write_failure_preserves_prior_history | P1 |
+| P1-20 | Medium | NotePrivacyPolicy / board | Locked rows retained pin, color or ordering hints. | Use neutral cards and a stable order independent of private content. Clear filters on lock. | lockedRowsHaveStablePositionAcrossSortModesAndHidePinAndColor | P1 |
+| P1-21 | Medium | TotpGenerator / clipboard / ViewModels | Thread-local MAC entries, clipboard digests and pending export state could survive session cleanup. | Clear all worker caches, discard pending exports and wipe owned buffers during lock and teardown. Extend log stripping in release. | clearCacheReleasesMacStateAcrossWorkerThreads, clearingPendingExportsWipesReplacedAndCurrentPassphrases, SensitiveUiContractTest | P1 |
 
 ---
 
@@ -38,4 +62,5 @@
 
 | Wave | Commit SHA | Android Tests | Server / CLI Tests | Max `.kt` Lines | Kotlin Warnings | Notes / Follow-ups |
 | --- | --- | --- | --- | --- | --- | --- |
-| Baseline (`v3.0.1`) | `9ca1985` | 150/150 | 17/17 | 414 | 0 | Clean sanitized open-source baseline |
+| Baseline (`v3.0.1`) | `adbee69b42cc` | 150/150 | 17/17 | 414 | 0 | Clean sanitized open-source baseline |
+| Phase 1 | This commit | 190/190 | 19/19 | 416 | 0 | P1-01 to P1-21. Both R8 builds in placeholder relay mode. Hardware checks listed above. |

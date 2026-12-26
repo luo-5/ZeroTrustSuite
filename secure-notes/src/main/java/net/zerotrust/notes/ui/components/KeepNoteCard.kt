@@ -95,9 +95,10 @@ fun KeepNoteCard(
     onTagClick: (String) -> Unit
 ) {
     val palette = currentKeepPalette()
-    val noteColor = remember(note.colorKey) { KeepNoteColor.fromKey(note.colorKey) }
+    val visibleColor = if (isLockedHidden) "DEFAULT" else note.colorKey
+    val noteColor = remember(visibleColor) { KeepNoteColor.fromKey(visibleColor) }
     val cardBg = noteColor.resolveBackground(palette)
-    val cardBorder = noteColor.resolveBorder(palette, isPinned = note.isPinned, isSelected = isSelected)
+    val cardBorder = noteColor.resolveBorder(palette, isPinned = !isLockedHidden && note.isPinned, isSelected = isSelected)
     val borderWidth = if (isSelected) 2.dp else 1.dp
     val cardShape = RoundedCornerShape(12.dp)
     val uniformCardHeight = if (isGridView) 168.dp else 118.dp

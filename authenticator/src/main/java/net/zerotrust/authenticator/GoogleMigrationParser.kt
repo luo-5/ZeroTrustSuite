@@ -158,7 +158,11 @@ object GoogleMigrationParser {
         for (param in queryString.split('&')) {
             val parts = param.split('=', limit = 2)
             if (parts.size == 2 && parts[0].equals("data", ignoreCase = true)) {
-                dataB64 = URLDecoder.decode(parts[1], "UTF-8")
+                dataB64 = try {
+                    URLDecoder.decode(parts[1], "UTF-8")
+                } catch (_: IllegalArgumentException) {
+                    return emptyList()
+                }
                 break
             }
         }
@@ -178,45 +182,42 @@ object GoogleMigrationParser {
         try {
             var pos = 0
             while (pos < rawBytes.size) {
-                val tagVal = readVarint(rawBytes, pos) ?: break
+                val tagVal = readVarint(rawBytes, pos) ?: return emptyList()
                 pos = tagVal.second
                 val wireType = tagVal.first.toInt() and 0x07
                 val fieldNum = (tagVal.first ushr 3).toInt()
 
                 when (wireType) {
                     0 -> {
-                        val v = readVarint(rawBytes, pos) ?: break
+                        val v = readVarint(rawBytes, pos) ?: return emptyList()
                         pos = v.second
                     }
                     1 -> {
-                        if (pos + 8 > rawBytes.size) break
+                        if (pos + 8 > rawBytes.size) return emptyList()
                         pos += 8
                     }
                     2 -> {
-                        val lenVal = readVarint(rawBytes, pos) ?: break
+                        val lenVal = readVarint(rawBytes, pos) ?: return emptyList()
                         pos = lenVal.second
                         val rawLen = lenVal.first
-                        if (rawLen < 0L || rawLen > (rawBytes.size - pos).toLong()) break
+                        if (rawLen < 0L || rawLen > (rawBytes.size - pos).toLong()) return emptyList()
                         val length = rawLen.toInt()
                         val subMessage = rawBytes.copyOfRange(pos, pos + length)
                         pos += length
 
                         try {
                             if (fieldNum == 1) {
-                                val acc = parseOtpParameters(subMessage)
-                                if (acc != null) {
-                                    accounts.add(acc)
-                                }
+                                accounts.add(parseOtpParameters(subMessage) ?: return emptyList())
                             }
                         } finally {
                             Arrays.fill(subMessage, 0.toByte())
                         }
                     }
                     5 -> {
-                        if (pos + 4 > rawBytes.size) break
+                        if (pos + 4 > rawBytes.size) return emptyList()
                         pos += 4
                     }
-                    else -> break
+                    else -> return emptyList()
                 }
             }
             return accounts
@@ -237,14 +238,14 @@ object GoogleMigrationParser {
 
         return try {
             while (pos < bytes.size) {
-                val tagVal = readVarint(bytes, pos) ?: break
+                val tagVal = readVarint(bytes, pos) ?: return null
                 pos = tagVal.second
                 val wireType = tagVal.first.toInt() and 0x07
                 val fieldNum = (tagVal.first ushr 3).toInt()
 
                 when (wireType) {
                     0 -> {
-                        val v = readVarint(bytes, pos) ?: break
+                        val v = readVarint(bytes, pos) ?: return null
                         pos = v.second
                         when (fieldNum) {
                             4 -> algo = v.first.toInt()
@@ -254,14 +255,14 @@ object GoogleMigrationParser {
                         }
                     }
                     1 -> {
-                        if (pos + 8 > bytes.size) break
+                        if (pos + 8 > bytes.size) return null
                         pos += 8
                     }
                     2 -> {
-                        val lenVal = readVarint(bytes, pos) ?: break
+                        val lenVal = readVarint(bytes, pos) ?: return null
                         pos = lenVal.second
                         val rawLen = lenVal.first
-                        if (rawLen < 0L || rawLen > (bytes.size - pos).toLong()) break
+                        if (rawLen < 0L || rawLen > (bytes.size - pos).toLong()) return null
                         val length = rawLen.toInt()
                         val subData = bytes.copyOfRange(pos, pos + length)
                         pos += length
@@ -279,13 +280,14 @@ object GoogleMigrationParser {
                         }
                     }
                     5 -> {
-                        if (pos + 4 > bytes.size) break
+                        if (pos + 4 > bytes.size) return null
                         pos += 4
                     }
-                    else -> break
+                    else -> return null
                 }
             }
 
+            if (algo !in 0..3 || digits !in 0..2 || type !in 0..2) return null
             val secret = secretBytes
             if (secret == null || secret.isEmpty()) return null
             val base32Secret = Base32Codec.encode(secret)
@@ -332,6 +334,7 @@ object GoogleMigrationParser {
         while (pos < bytes.size) {
             val b = bytes[pos].toLong() and 0xFF
             pos++
+            if (shift == 63 && b > 1) return null
             result = result or ((b and 0x7F) shl shift)
             if ((b and 0x80) == 0L) {
                 return Pair(result, pos)

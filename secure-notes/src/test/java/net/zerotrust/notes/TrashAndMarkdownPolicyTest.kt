@@ -86,4 +86,12 @@ class TrashAndMarkdownPolicyTest {
         assertFalse(math.spanStyles.any { it.item.fontStyle == FontStyle.Italic })
         assertTrue(math.text.contains("2 * 3 + 4 * 5"))
     }
+
+    @Test
+    fun longMarkdownLineAndUnclosedMarkersStayReadable() {
+        val brackets = "[".repeat(32000) + "正文" + "]".repeat(32000)
+        assertEquals(brackets, renderFormattedInlineText(brackets).text)
+        assertEquals("未闭合`", renderFormattedInlineText("未闭合`").text)
+        assertTrue(renderFormattedInlineText("**段落** ".repeat(1000)).text.endsWith("段落 "))
+    }
 }

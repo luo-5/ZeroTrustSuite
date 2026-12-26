@@ -1,6 +1,7 @@
 package net.zerotrust.sync
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -118,9 +119,10 @@ class VersionedBlindRelaySync<TSnapshot>(
         val admissionClone = relayAdmissionKey?.clone()
         val plainCopy = plainJsonBytes.clone()
         try {
+            val watermarks = rollbackStore.forRelay(namespace, serverBaseUrl)
             val vaultId = SyncKeyStore.deriveVaultId(keyClone, namespace.wireValue)
             pushMutexFor(namespace, vaultId).withLock {
-                val (nextSeq, prevHash) = rollbackStore.nextOutgoingMetadata(namespace, vaultId)
+                val (nextSeq, prevHash) = watermarks.nextOutgoingMetadata(namespace, vaultId)
 
                 val envelopeJson = ZeroTrustEnvelopeV3.seal(
                     plainBytes = plainCopy,
@@ -145,7 +147,7 @@ class VersionedBlindRelaySync<TSnapshot>(
                     )
                 ) {
                     is RelayApiClient.VersionPushOutcome.Success -> {
-                        rollbackStore.recordAccepted(
+                        watermarks.recordAccepted(
                             namespace = namespace,
                             vaultId = vaultId,
                             seq = nextSeq,
@@ -200,12 +202,14 @@ class VersionedBlindRelaySync<TSnapshot>(
         var skippedAlreadyAtLatestCount = 0
 
         try {
+            val watermarks = rollbackStore.forRelay(namespace, serverBaseUrl)
             val vaultId = SyncKeyStore.deriveVaultId(keyClone, namespace.wireValue)
             val total = selectedVersions.size
             var maxAcceptedV3Seq = -1L
             var maxAcceptedV3Hash = ""
 
             for (i in 0 until total) {
+                ensureActive()
                 val meta = selectedVersions[i]
                 onProgress(i + 1, total, meta.versionId)
 
@@ -232,7 +236,7 @@ class VersionedBlindRelaySync<TSnapshot>(
                                 syncKeyChars = keyClone,
                                 expectedNamespace = namespace
                             ).use { decoded ->
-                                val validation = rollbackStore.validateIncoming(
+                                val validation = watermarks.validateIncoming(
                                     namespace = namespace,
                                     vaultId = vaultId,
                                     incomingSeq = decoded.seq,
@@ -309,16 +313,17 @@ class VersionedBlindRelaySync<TSnapshot>(
             }
 
             // 批次结束后按最大 V3 seq 统一推进水位线；历史恢复亦只保高不降级、不重置 TOFU
-            if (updateWatermark && maxAcceptedV3Seq >= 0L) {
+            ensureActive()
+            if (updateWatermark && blocked.isEmpty() && maxAcceptedV3Seq >= 0L) {
                 if (allowHistoricalRestore) {
-                    rollbackStore.recordHistoricalRestore(
+                    watermarks.recordHistoricalRestore(
                         namespace = namespace,
                         vaultId = vaultId,
                         restoredSeq = maxAcceptedV3Seq,
                         cipherHash = maxAcceptedV3Hash
                     )
                 } else {
-                    rollbackStore.recordAccepted(
+                    watermarks.recordAccepted(
                         namespace = namespace,
                         vaultId = vaultId,
                         seq = maxAcceptedV3Seq,

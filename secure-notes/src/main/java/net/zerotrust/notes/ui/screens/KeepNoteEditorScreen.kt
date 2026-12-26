@@ -1,5 +1,6 @@
 package net.zerotrust.notes.ui.screens
 
+import net.zerotrust.ui.components.HardenSensitiveWindow
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -79,6 +80,7 @@ fun KeepNoteEditorScreen(
     onRequestZtnoteExport: (SecureNote) -> Unit,
     onRequestPrivacyReAuth: (ReAuthAction, onVerified: () -> Unit) -> Unit
 ) {
+    HardenSensitiveWindow()
     val context = LocalContext.current
     val palette = currentKeepPalette()
     val editorState = remember(note.id) { NoteEditorState(note) }
@@ -324,13 +326,13 @@ fun KeepNoteEditorScreen(
             onCopyAll = {
                 val snap = editorState.buildSnapshot()
                 runExportProtected {
-                    SecureClipboard.copySensitiveText(context, snap.title.ifBlank { "记事" }, snap.resolvedPlainText(), 30)
+                    SecureClipboard.copySensitiveText(context, "记事", snap.resolvedPlainText(), 30)
                     Toast.makeText(context, "已复制全文 (30秒后自动清除)", Toast.LENGTH_SHORT).show()
                 }
             },
             onShare = {
                 val snap = editorState.buildSnapshot()
-                runExportProtected {
+                onRequestPrivacyReAuth(ReAuthAction.EXPORT_PLAIN_NOTE) {
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_SUBJECT, snap.title.ifBlank { "私密记事" })
@@ -342,7 +344,7 @@ fun KeepNoteEditorScreen(
             },
             onExportMd = {
                 val snap = editorState.buildSnapshot()
-                runExportProtected { onRequestMarkdownExport(snap) }
+                onRequestPrivacyReAuth(ReAuthAction.EXPORT_PLAIN_NOTE) { onRequestMarkdownExport(snap) }
             },
             onExportZtnote = {
                 val snap = editorState.buildSnapshot()

@@ -291,4 +291,15 @@ class ZeroTrustEnvelopeV3Test {
             assertEquals("""{"ok":true}""", String(decoded.plainJsonBytes, Charsets.UTF_8))
         }
     }
+
+    @Test
+    fun envelopeDepthCountsOnlyUnquotedDelimiters() {
+        val quoted = JSONObject().put("body", "[{\\\"".repeat(40)).toString()
+        assertEquals(quoted, ZeroTrustEnvelopeV3.extractJsonSubstring(quoted))
+        for (depth in listOf(32, 33)) {
+            val data = "{\"data\":" + "[".repeat(depth) + "]".repeat(depth) + "}"
+            assertThrows(IllegalArgumentException::class.java) { ZeroTrustEnvelopeV3.extractJsonSubstring(data) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { ZeroTrustEnvelopeV3.extractJsonSubstring("{\"test\":[}") }
+    }
 }

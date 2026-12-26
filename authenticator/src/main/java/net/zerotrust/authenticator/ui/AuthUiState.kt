@@ -81,6 +81,7 @@ data class AuthUiState(
     fun dismissSheet(): AuthUiState = copy(activeSheet = AuthSheet.None)
 
     fun locked(): AuthUiState = copy(
+        isInitialized = true,
         isLocked = true,
         accounts = emptyList(),
         tempRevealedAccountId = null,

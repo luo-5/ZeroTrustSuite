@@ -46,6 +46,7 @@ import net.zerotrust.crypto.NfcShamirCodec
 import net.zerotrust.crypto.PinAttemptLimiter
 import net.zerotrust.ui.components.HardenSensitiveWindow
 import net.zerotrust.ui.security.BiometricReAuthGate
+import net.zerotrust.ui.security.ReAuthAction
 import net.zerotrust.ui.security.checkLockoutState
 import net.zerotrust.ui.theme.LocalZeroTrustColors
 import java.util.Arrays
@@ -252,11 +253,14 @@ fun ZeroTrustLockScreen(
 
                     val showInvalidBanner = !keyInvalidatedMessage.isNullOrBlank() ||
                         biometricKeyInvalidated ||
-                        (strongBiometricEnabled && !canUseStrongCryptoBio)
+                        (strongBiometricEnabled && !canUseStrongCryptoBio) ||
+                        (!strongBiometricEnabled && !canUseStandardBio && !hasPinConfigured)
                     val hasRestrictedRecovery = onRecoverFromZtbak != null || onRecoverFromCloudWithKey != null
                     if (showInvalidBanner) {
                         val bannerMsg = keyInvalidatedMessage
-                            ?: if (hasPinConfigured) {
+                            ?: if (!strongBiometricEnabled) {
+                                "设备锁屏凭据不可用，请先在系统设置中重新启用，再返回应用验证身份。"
+                            } else if (hasPinConfigured) {
                                 "强生物识别密钥暂不可用或已失效，您可直接使用已绑定的数字 PIN 码解锁，或通过受限恢复中心重建金库。"
                             } else {
                                 "强生物识别硬件密钥已失效，请通过已知同步密钥、NFC Shamir 分片或 .ztbak 加密备份恢复。"
@@ -271,8 +275,14 @@ fun ZeroTrustLockScreen(
                                             showRecoveryPinVerify = true
                                         }
                                         LockRecoveryGate.RecoveryEntryDecision.OPEN_RESTRICTED_LOCKED_RECOVERY -> {
-                                            if (hasRestrictedRecovery) showLockedRecoverySheet = true
-                                            else onOpenRecoveryCenter?.invoke()
+                                            BiometricReAuthGate.promptReAuth(
+                                                activity, ReAuthAction.RESTORE_VAULT,
+                                                onSuccess = {
+                                                    if (hasRestrictedRecovery) showLockedRecoverySheet = true
+                                                    else onOpenRecoveryCenter?.invoke()
+                                                },
+                                                onError = { errorMessage = it }
+                                            )
                                         }
                                     }
                                 }
@@ -357,7 +367,13 @@ fun ZeroTrustLockScreen(
             },
             onOpenRestrictedRecovery = {
                 showRecoveryPinVerify = false
-                showLockedRecoverySheet = true
+                // This branch is reached only after a successful, rate-limited app PIN check.
+                BiometricReAuthGate.promptReAuth(
+                    activity, ReAuthAction.RESTORE_VAULT,
+                    onSuccess = { showLockedRecoverySheet = true },
+                    onFallbackToPin = { showLockedRecoverySheet = true },
+                    onError = { errorMessage = it }
+                )
             },
             onDismiss = {
                 showRecoveryPinVerify = false

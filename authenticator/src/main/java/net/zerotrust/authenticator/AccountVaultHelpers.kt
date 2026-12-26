@@ -1,32 +1,12 @@
 package net.zerotrust.authenticator
 
-import android.security.keystore.KeyPermanentlyInvalidatedException
-import android.security.keystore.UserNotAuthenticatedException
 import net.zerotrust.crypto.HardwareKeyStoreManager
 import net.zerotrust.crypto.KeystoreBlobStore
-import net.zerotrust.crypto.VaultCorruptException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileNotFoundException
 
 internal object AccountVaultHelpers {
-
-    fun isAuthOrLockException(t: Throwable): Boolean {
-        var cur: Throwable? = t
-        var depth = 0
-        while (cur != null && depth < 16) {
-            if (cur is SecurityException ||
-                cur is UserNotAuthenticatedException ||
-                cur is KeyPermanentlyInvalidatedException
-            ) {
-                return true
-            }
-            cur = cur.cause
-            depth++
-        }
-        return false
-    }
 
     val STRONG_FRAME_MAGIC = byteArrayOf('Z'.code.toByte(), 'T'.code.toByte(), 'S'.code.toByte(), 0x02)
 
@@ -80,6 +60,12 @@ internal object AccountVaultHelpers {
         return payload.toString().toByteArray(Charsets.UTF_8)
     }
 
+    // Only counters for the same HOTP generator are comparable.
+    fun TotpAccount.withCounterFloor(other: TotpAccount): TotpAccount =
+        if (otpType == OtpType.HOTP && counter < other.counter &&
+            net.zerotrust.authenticator.sync.PullMergePlanner.isSameValue(this, other)
+        ) copy(counter = other.counter) else this
+
     fun deduplicateAccounts(accounts: List<TotpAccount>): List<TotpAccount> {
         val map = LinkedHashMap<String, TotpAccount>()
         for (acc in accounts) {
@@ -89,7 +75,7 @@ internal object AccountVaultHelpers {
                 map[fp] = acc
             } else {
                 val winner = if (acc.updatedAt > existing.updatedAt) acc else existing
-                map[fp] = winner.copy(isPinned = acc.isPinned || existing.isPinned)
+                map[fp] = winner.withCounterFloor(acc).withCounterFloor(existing).copy(isPinned = acc.isPinned || existing.isPinned)
             }
         }
         return map.values.toList()
@@ -103,42 +89,8 @@ internal class KeystoreVaultCipherBackend(
     private val v2Manager: HardwareKeyStoreManager,
     private val legacyV1Manager: HardwareKeyStoreManager
 ) : AccountStorage.VaultCipherBackend {
-    override fun readMigrating(file: File, purposeAad: ByteArray): Pair<ByteArray, Boolean> {
-        require(purposeAad.isNotEmpty()) { "KeystoreBlobStore V2 requires non-empty purposeAad" }
-        if (!file.exists()) {
-            throw FileNotFoundException("Vault file does not exist: ${file.name}")
-        }
-        val raw = file.readBytes()
-        return try {
-            if (KeystoreBlobStore.isV2Frame(raw)) {
-                val plain = KeystoreBlobStore.decryptFromBytesV2(v2Manager, raw, purposeAad)
-                KeystoreBlobStore.markMigratedToV2(file)
-                plain to false
-            } else {
-                if (KeystoreBlobStore.isMigratedToV2(file)) {
-                    val backup = KeystoreBlobStore.isolateCorruptFile(file)
-                    throw VaultCorruptException(
-                        message = "检测到 V1 加密帧疑似回滚降级: ${file.name}",
-                        backupFile = backup
-                    )
-                }
-                KeystoreBlobStore.decryptFromBytes(legacyV1Manager, raw) to true
-            }
-        } catch (e: VaultCorruptException) {
-            throw e
-        } catch (e: Exception) {
-            if (AccountVaultHelpers.isAuthOrLockException(e)) {
-                throw (e as? SecurityException)
-                    ?: SecurityException("硬件密钥未认证或设备已锁定，禁止隔离健康金库: ${e.message}", e)
-            }
-            val backup = KeystoreBlobStore.isolateCorruptFile(file)
-            throw VaultCorruptException(
-                message = "本地加密文件解密失败，已自动保护性备份原文件 (${backup?.name ?: file.name})",
-                backupFile = backup,
-                cause = e
-            )
-        }
-    }
+    override fun readMigrating(file: File, purposeAad: ByteArray): Pair<ByteArray, Boolean> =
+        KeystoreBlobStore.readEncryptedFileMigrating(file, v2Manager, legacyV1Manager, purposeAad)
 
     override fun writeV2(file: File, plainBytes: ByteArray, purposeAad: ByteArray) {
         KeystoreBlobStore.writeAtomicEncryptedFileV2(file, v2Manager, plainBytes, purposeAad)

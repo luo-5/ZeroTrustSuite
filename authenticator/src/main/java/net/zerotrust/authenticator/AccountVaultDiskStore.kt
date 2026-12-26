@@ -68,14 +68,13 @@ internal class AccountVaultDiskStore(
 
     fun commitListLocked(list: List<TotpAccount>): List<TotpAccount> {
         val sorted = AccountVaultHelpers.sortAccounts(AccountVaultHelpers.deduplicateAccounts(list))
+        if (!persistVaultInternal(sorted)) return synchronized(cacheLock) { cachedAccounts.orEmpty() }
         synchronized(cacheLock) {
+            if (isVaultLocked) return emptyList()
             cachedAccounts = sorted
-            if (sorted.isNotEmpty()) {
-                lastCorruptError = null
-                publishVaultError()
-            }
+            lastCorruptError = null
+            publishVaultError()
         }
-        persistVaultInternal(sorted)
         return sorted
     }
 
@@ -90,6 +89,7 @@ internal class AccountVaultDiskStore(
         }
         if (target == null) {
             synchronized(cacheLock) {
+                if (isVaultLocked) return emptyList()
                 lastCorruptError = null
                 lastDecryptWasCorrupt = false
                 cachedAccounts = emptyList()
@@ -107,6 +107,7 @@ internal class AccountVaultDiskStore(
             val deduped = AccountVaultHelpers.deduplicateAccounts(parsed)
             val sorted = AccountVaultHelpers.sortAccounts(deduped)
             synchronized(cacheLock) {
+                if (isVaultLocked) return emptyList()
                 lastCorruptError = null
                 lastDecryptWasCorrupt = false
                 cachedAccounts = sorted
@@ -134,7 +135,7 @@ internal class AccountVaultDiskStore(
             }
             emptyList()
         } catch (e: Exception) {
-            if (AccountVaultHelpers.isAuthOrLockException(e)) {
+            if (KeystoreBlobStore.isKeyAccessFailure(e)) {
                 synchronized(cacheLock) {
                     cachedAccounts = null
                     isVaultLocked = true
@@ -162,7 +163,12 @@ internal class AccountVaultDiskStore(
             val dek = synchronized(cacheLock) { sessionStrongDek }
                 ?: throw SecurityException("强生物识别会话尚未解锁，禁止解密本地金库")
             val payload = raw.copyOfRange(AccountVaultHelpers.STRONG_FRAME_MAGIC.size, raw.size)
-            return AeadCipher.decrypt(payload, dek, AccountStorage.STRONG_VAULT_AAD) to false
+            return try {
+                AeadCipher.decrypt(payload, dek, AccountStorage.STRONG_VAULT_AAD) to false
+            } catch (e: Exception) {
+                if (isVaultLocked || dek.isDestroyed) throw SecurityException("金库已锁定", e)
+                throw e
+            }
         }
         return try {
             cipherBackend.readMigrating(file, AccountStorage.VAULT_PURPOSE_AAD)
@@ -173,15 +179,20 @@ internal class AccountVaultDiskStore(
         }
     }
 
-    fun persistVaultInternal(sorted: List<TotpAccount>) {
-        if (isVaultLocked) return
-        if (lastCorruptError != null && sorted.isEmpty()) return
+    fun persistVaultInternal(
+        sorted: List<TotpAccount>,
+        strong: Boolean = securityPrefs.isStrongBiometricEnabled(),
+        recovering: Boolean = false
+    ): Boolean {
+        if (isVaultLocked) return false
+        if (!recovering && lastCorruptError != null && sorted.isEmpty()) return false
         var plainBytes: ByteArray? = null
         try {
             val jsonArray = JSONArray().apply { sorted.forEach { put(it.toJson()) } }
             plainBytes = jsonArray.toString().toByteArray(Charsets.UTF_8)
             val dek = synchronized(cacheLock) { sessionStrongDek }
-            if (securityPrefs.isStrongBiometricEnabled() && dek != null && !dek.isDestroyed) {
+            if (strong) {
+                if (dek == null || dek.isDestroyed) throw SecurityException("强认证会话已结束")
                 val enc = AeadCipher.encryptV2(plainBytes, dek, AccountStorage.STRONG_VAULT_AAD)
                 KeystoreBlobStore.writeAtomicRawBytes(storageFile, AccountVaultHelpers.wrapStrongFrame(enc))
             } else {
@@ -189,9 +200,11 @@ internal class AccountVaultDiskStore(
             }
             lastDiskWriteError = null
             publishVaultError()
+            return true
         } catch (e: Exception) {
             lastDiskWriteError = "2FA 金库磁盘写入失败 (${e.message ?: e.javaClass.simpleName})"
             publishVaultError()
+            return false
         } finally {
             plainBytes?.let { Arrays.fill(it, 0.toByte()) }
         }
@@ -217,6 +230,7 @@ internal class AccountVaultDiskStore(
 
     suspend fun restorePreOpSnapshot(): Result<Int> = withContext(Dispatchers.IO) {
         ioMutex.withLock {
+            if (isVaultLocked) return@withLock Result.failure(SecurityException("金库已锁定"))
             if (!hasPreOpSnapshot()) {
                 return@withLock Result.failure(FileNotFoundException("未找到可用的操作前快照 (${preOpSnapshotFile.name})"))
             }
@@ -229,16 +243,15 @@ internal class AccountVaultDiskStore(
                 }
                 plainBytes = bytes
                 val (accounts, tombs) = AccountVaultHelpers.parseSnapshotPayload(bytes)
-                tombs?.let { securityPrefs.setDeletedTombstones(it) }
                 val clean = AccountVaultHelpers.sortAccounts(AccountVaultHelpers.deduplicateAccounts(accounts))
+                check(persistVaultInternal(clean, recovering = true)) { "快照还原未写入磁盘" }
+                tombs?.let { securityPrefs.setDeletedTombstones(it) }
                 synchronized(cacheLock) {
+                    if (isVaultLocked) throw SecurityException("金库已锁定")
                     cachedAccounts = clean
-                    isVaultLocked = false
                     lastCorruptError = null
-                    lastDiskWriteError = null
                     publishVaultError()
                 }
-                persistVaultInternal(clean)
                 TotpGenerator.clearCache()
                 Result.success(clean.size)
             } catch (e: Exception) {

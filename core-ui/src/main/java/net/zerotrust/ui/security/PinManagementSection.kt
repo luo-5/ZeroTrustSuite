@@ -265,7 +265,7 @@ private fun PinSetupDialog(
                     enabled = !isSaving,
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -278,7 +278,7 @@ private fun PinSetupDialog(
                     enabled = !isSaving,
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (!localError.isNullOrBlank()) {

@@ -29,6 +29,7 @@ internal class NotesSecurityDelegate(
     private val autoLockController: MonotonicAutoLockController,
     private val sessionGuard: NotesSessionGuard,
     private val syncDelegate: NotesSyncDelegate,
+    private val onLock: () -> Unit,
     private val uiState: MutableStateFlow<NotesUiState>
 ) {
 
@@ -36,34 +37,33 @@ internal class NotesSecurityDelegate(
         isChangingConfigurations: Boolean,
         activeDirtyDraft: SecureNote?,
         flushDirtyDraft: (SecureNote) -> Unit,
-        clearActiveDraft: () -> Unit
     ) {
-        if (!isChangingConfigurations && activeDirtyDraft != null) {
-            flushDirtyDraft(activeDirtyDraft)
+        if (isChangingConfigurations || uiState.value.isLocked) return
+        if (uiState.value.startupLockEnabled) {
+            autoLockController.onBackgrounded(false)
+            if (autoLockController.timeoutOption == LockTimeoutOption.IMMEDIATE) {
+                lockVaultNow(activeDirtyDraft)
+                return
+            }
         }
-        if (!uiState.value.startupLockEnabled) return
-        autoLockController.onBackgrounded(isChangingConfigurations)
-        if (!isChangingConfigurations && autoLockController.timeoutOption == LockTimeoutOption.IMMEDIATE) {
-            lockVaultNow(activeDirtyDraft, clearActiveDraft)
-        }
+        if (activeDirtyDraft != null) flushDirtyDraft(activeDirtyDraft)
     }
 
     fun onAppForegrounded(
         isChangingConfigurations: Boolean,
         activeDirtyDraft: SecureNote?,
-        clearActiveDraft: () -> Unit
     ) {
         if (!uiState.value.startupLockEnabled) return
         autoLockController.onForegrounded(isChangingConfigurations) {
-            lockVaultNow(activeDirtyDraft, clearActiveDraft)
+            lockVaultNow(activeDirtyDraft)
         }
     }
 
     fun lockVaultNow(
         activeDirtyDraft: SecureNote?,
-        clearActiveDraft: () -> Unit,
         isManualTrigger: Boolean = false
     ) {
+        if (uiState.value.isLocked) return
         val prefs = repo.preferences
         if (isManualTrigger &&
             !prefs.hasCustomPrivacyPin() &&
@@ -73,24 +73,29 @@ internal class NotesSecurityDelegate(
             uiState.update { it.copy(snackbarMessage = "请先设置隐私 PIN 或启用生物识别后再锁定") }
             return
         }
-        clearActiveDraft()
         sessionGuard.invalidateOnLock()
-        if (activeDirtyDraft != null) {
-            scope.launch {
-                repo.mutationMutex.withLock {
-                    if (!repo.isLocked() && !activeDirtyDraft.isEffectivelyBlank()) {
-                        val current = repo.loadNotes().toMutableList()
-                        val idx = current.indexOfFirst { it.id == activeDirtyDraft.id }
-                        if (idx >= 0) current[idx] = activeDirtyDraft else current.add(0, activeDirtyDraft)
-                        repo.saveNotes(current)
-                    }
-                }
-                repo.lockVault()
-            }
-        } else {
+        onLock()
+        syncDelegate.cancelPending()
+        if (activeDirtyDraft == null || activeDirtyDraft.isEffectivelyBlank()) {
             repo.lockVault()
+            uiState.update { it.locked() }
+            return
         }
-        uiState.update { it.locked() }
+        uiState.update { it.locked().copy(finishingLock = true) }
+        scope.launch {
+            try {
+                repo.mutationMutex.withLock {
+                    if (repo.isLocked()) return@withLock
+                    val current = repo.loadNotes().toMutableList()
+                    val idx = current.indexOfFirst { it.id == activeDirtyDraft.id }
+                    if (idx >= 0) current[idx] = activeDirtyDraft else current.add(0, activeDirtyDraft)
+                    repo.saveNotes(current)
+                }
+            } finally {
+                repo.lockVault()
+                uiState.update { it.copy(finishingLock = false) }
+            }
+        }
     }
 
     fun onStrongBiometricUnwrapped(rawKeyBytes: ByteArray) = repo.acceptUnwrappedStrongKey(rawKeyBytes)
@@ -99,6 +104,8 @@ internal class NotesSecurityDelegate(
         message: String = "检测到系统生物特征发生变更，强绑定密钥已失效，请通过已绑定的 PIN、同步密钥或 .ztbak 备份恢复"
     ) {
         sessionGuard.invalidateOnLock()
+        onLock()
+        syncDelegate.cancelPending()
         repo.lockVault()
         uiState.update {
             it.locked().copy(
@@ -112,8 +119,12 @@ internal class NotesSecurityDelegate(
         autoLockController.reset()
         val gen = sessionGuard.current()
         scope.launch {
-            val loaded = repo.unlockAndLoadNotes()
-            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            val loaded = repo.unlockAndLoadNotes { sessionGuard.current() == gen }
+            if (sessionGuard.current() != gen) return@launch
+            if (repo.isLocked()) {
+                uiState.update { it.locked() }
+                return@launch
+            }
             uiState.update { syncDelegate.withSnapshotMeta(it.unlocked(loaded)) }
         }
     }

@@ -36,7 +36,7 @@ object NotesCloudSyncManager {
     }
 
     fun createRollbackStore(context: Context): RollbackStateStore =
-        RollbackStateStore.create(context)
+        RollbackStateStore.createForRelay(context, SyncNamespace.SECURE_NOTES, getServerUrl(context))
 
     fun createVersionedSync(
         rollbackStore: RollbackStateStore

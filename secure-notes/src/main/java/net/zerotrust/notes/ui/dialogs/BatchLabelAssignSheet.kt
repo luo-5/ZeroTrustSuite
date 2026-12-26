@@ -1,5 +1,6 @@
 package net.zerotrust.notes.ui.dialogs
 
+import net.zerotrust.ui.components.HardenSensitiveWindow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -76,6 +77,7 @@ fun BatchLabelAssignSheet(
         sheetState = sheetState,
         containerColor = palette.surface
     ) {
+        HardenSensitiveWindow()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

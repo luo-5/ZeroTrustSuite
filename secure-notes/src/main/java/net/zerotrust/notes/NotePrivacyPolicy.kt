@@ -23,8 +23,7 @@ enum class NoteSortOrder(val label: String, val shortLabel: String) {
  * 1. BiometricPrompt 标题恒为通用文本 `"解锁私密记事"`，严禁暴露真实标题。
  * 2. 抽屉标签列表自动剔除仅归属于未解锁私密便签的私有标签，防止旁路泄露标签名。
  * 3. 搜索与标签筛选禁止命中未解锁私密便签的标题、正文或标签。
- * 4. 标题排序 (`TITLE_ASC`) 将未解锁私密便签隔离至同置顶分组末尾并按时间倒序排列，
- *    禁止将其密文/真实标题混入可见便签字典序，防止通过相邻顺序推断字母序。
+ * 4. 未解锁私密便签统一按 ID 排在普通便签之后，不参与内容、时间或置顶排序。
  */
 object NotePrivacyPolicy {
     const val UNLOCK_PRIVATE_NOTE_PROMPT_TITLE = "解锁私密记事"
@@ -96,7 +95,7 @@ object NotePrivacyPolicy {
         }
         if (!sectionMatch) return false
 
-        if (selectedColor != null && !note.colorKey.equals(selectedColor, ignoreCase = true)) {
+        if (selectedColor != null && (lockedHidden || !note.colorKey.equals(selectedColor, ignoreCase = true))) {
             return false
         }
 
@@ -117,39 +116,20 @@ object NotePrivacyPolicy {
         sessionUnlockedIds: Set<String>,
         locale: Locale = Locale.getDefault()
     ): List<SecureNote> {
-        return when (sortOrder) {
-            NoteSortOrder.UPDATED_DESC -> notes.sortedWith(
-                compareByDescending<SecureNote> { it.isPinned }
-                    .thenByDescending { it.updatedAt }
-                    .thenBy { it.id }
-            )
-            NoteSortOrder.CREATED_DESC -> notes.sortedWith(
-                compareByDescending<SecureNote> { it.isPinned }
-                    .thenByDescending { it.createdAt }
-                    .thenBy { it.id }
-            )
+        val (hidden, visible) = notes.partition { isNoteLockedHidden(it, sessionUnlockedIds) }
+        val byPin = compareByDescending<SecureNote> { it.isPinned }
+        val order = when (sortOrder) {
+            NoteSortOrder.UPDATED_DESC -> byPin.thenByDescending { it.updatedAt }
+            NoteSortOrder.CREATED_DESC -> byPin.thenByDescending { it.createdAt }
             NoteSortOrder.TITLE_ASC -> {
-                val collator = Collator.getInstance(locale).apply {
-                    strength = Collator.PRIMARY
-                }
-                notes.sortedWith { a, b ->
-                    val pinCmp = b.isPinned.compareTo(a.isPinned)
-                    if (pinCmp != 0) return@sortedWith pinCmp
-
-                    val aHidden = isNoteLockedHidden(a, sessionUnlockedIds)
-                    val bHidden = isNoteLockedHidden(b, sessionUnlockedIds)
-                    val privacyCmp = aHidden.compareTo(bHidden)
-                    if (privacyCmp != 0) return@sortedWith privacyCmp
-
-                    if (aHidden && bHidden) {
-                        val timeCmp = b.updatedAt.compareTo(a.updatedAt)
-                        if (timeCmp != 0) timeCmp else a.id.compareTo(b.id)
-                    } else {
-                        val titleCmp = collator.compare(a.title.trim(), b.title.trim())
-                        if (titleCmp != 0) titleCmp else b.updatedAt.compareTo(a.updatedAt)
-                    }
-                }
+                val collator = Collator.getInstance(locale).apply { strength = Collator.PRIMARY }
+                byPin.thenComparator { a, b -> collator.compare(a.title.trim(), b.title.trim()) }
+                    .thenByDescending { it.updatedAt }
             }
         }
+        return visible.sortedWith(order.thenBy { it.id }) + hidden.sortedBy { it.id }
     }
+
+    fun showAsPinned(note: SecureNote, unlocked: Set<String>): Boolean =
+        note.isPinned && !isNoteLockedHidden(note, unlocked)
 }

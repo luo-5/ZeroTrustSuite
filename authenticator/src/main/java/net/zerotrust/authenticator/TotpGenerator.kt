@@ -4,46 +4,34 @@ import net.zerotrust.crypto.Base32Codec
 import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.util.Arrays
-import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * 工业标准 TOTP (RFC 6238) 与 HOTP (RFC 4226) 计算引擎
- * 支持锁定应用时主动调用 clearCache() 物理抹零解码密钥缓存并重置/清空全部 threadLocalMacMap 中的 Mac 实例。
+ * 支持锁定应用时主动调用 clearCache() 物理抹零解码密钥缓存并重置/清空全部 线程持有的 Mac 实例。
  */
 object TotpGenerator {
 
-    private val cacheLock = Any()
-    private val secretBytesCache = ConcurrentHashMap<String, ByteArray>()
-
-    private val macRegistryLock = Any()
-    private val registeredMacMaps = Collections.newSetFromMap(WeakHashMap<HashMap<String, Mac>, Boolean>())
-
-    @Volatile
-    private var threadLocalMacMap: ThreadLocal<HashMap<String, Mac>> = newThreadLocalMacMap()
+    private val sessionLock = ReentrantReadWriteLock()
+    private val secretBytesCache = mutableMapOf<String, ByteArray>()
+    private val macMaps = WeakHashMap<Thread, MutableMap<String, Mac>>()
 
     private val POW10 = intArrayOf(
         1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000
     )
 
-    private fun newThreadLocalMacMap(): ThreadLocal<HashMap<String, Mac>> {
-        return object : ThreadLocal<HashMap<String, Mac>>() {
-            override fun initialValue(): HashMap<String, Mac> {
-                val map = HashMap<String, Mac>(4)
-                synchronized(macRegistryLock) {
-                    registeredMacMaps.add(map)
-                }
-                return map
-            }
-        }
+    private fun currentMacMap(): MutableMap<String, Mac> = synchronized(macMaps) {
+        macMaps.getOrPut(Thread.currentThread()) { mutableMapOf() }
     }
 
     private fun getDecodedSecretCopy(secretBase32: String): ByteArray {
-        synchronized(cacheLock) {
+        synchronized(secretBytesCache) {
             secretBytesCache[secretBase32]?.let { return it.clone() }
             val decoded = try {
                 Base32Codec.decode(secretBase32)
@@ -59,43 +47,27 @@ object TotpGenerator {
     /**
      * 物理覆写并清空内存中的解码密钥缓存与全部线程的 HMAC-Mac 实例及内部密钥状态（在应用上锁或删除账号时调用）。
      */
-    fun clearCache() {
-        synchronized(cacheLock) {
-            for (entry in secretBytesCache.values) {
-                Arrays.fill(entry, 0.toByte())
-            }
-            secretBytesCache.clear()
-        }
-
-        val mapsToWipe = synchronized(macRegistryLock) {
-            val snapshot = registeredMacMaps.toList()
-            registeredMacMaps.clear()
-            threadLocalMacMap.remove()
-            threadLocalMacMap = newThreadLocalMacMap()
-            snapshot
-        }
-
+    fun clearCache() = sessionLock.write {
+        secretBytesCache.values.forEach { it.fill(0) }
+        secretBytesCache.clear()
         val zeroKeyBytes = ByteArray(32)
-        for (map in mapsToWipe) {
-            synchronized(map) {
-                for ((algo, mac) in map) {
-                    try {
-                        mac.init(SecretKeySpec(zeroKeyBytes, algo))
-                        mac.reset()
-                    } catch (_: Exception) {
-                    }
+        for (map in macMaps.values) {
+            for ((algo, mac) in map) {
+                try {
+                    mac.init(SecretKeySpec(zeroKeyBytes, algo))
+                    mac.reset()
+                } catch (_: GeneralSecurityException) {
+                    // Discard providers which do not support reinitialization.
                 }
-                map.clear()
             }
+            map.clear()
         }
+        macMaps.clear()
     }
 
-    internal fun debugCachedSecretCount(): Int = secretBytesCache.size
+    internal fun debugCachedSecretCount(): Int = synchronized(secretBytesCache) { secretBytesCache.size }
 
-    internal fun debugCurrentThreadMacCount(): Int {
-        val currentMap = threadLocalMacMap.get() ?: return 0
-        return synchronized(currentMap) { currentMap.size }
-    }
+    internal fun debugCurrentThreadMacCount(): Int = sessionLock.read { currentMacMap().size }
 
     fun generateForAccount(
         account: TotpAccount,
@@ -125,10 +97,10 @@ object TotpGenerator {
         periodSeconds: Int = 30,
         digits: Int = 6,
         algorithm: String = "HmacSHA1"
-    ): String {
+    ): String = sessionLock.read {
         val secretBytes = getDecodedSecretCopy(secretBase32)
-        return try {
-            if (secretBytes.isEmpty()) return "------"
+        try {
+            if (secretBytes.isEmpty()) return@read "------"
             val safePeriod = periodSeconds.coerceAtLeast(1)
             val counter = timestampSeconds / safePeriod
             generateHotp(secretBytes, counter, digits, algorithm)
@@ -142,10 +114,10 @@ object TotpGenerator {
         counter: Long,
         digits: Int = 6,
         algorithm: String = "HmacSHA1"
-    ): String {
+    ): String = sessionLock.read {
         val secretBytes = getDecodedSecretCopy(secretBase32)
-        return try {
-            if (secretBytes.isEmpty()) return "------"
+        try {
+            if (secretBytes.isEmpty()) return@read "------"
             generateHotp(secretBytes, counter, digits, algorithm)
         } finally {
             Arrays.fill(secretBytes, 0.toByte())
@@ -174,33 +146,36 @@ object TotpGenerator {
         counter: Long,
         digits: Int = 6,
         algorithm: String = "HmacSHA1"
-    ): String {
+    ): String = sessionLock.read {
         if (secretBytes.isEmpty()) {
             throw IllegalArgumentException("HMAC 密钥字节不能为空")
         }
         val normalizedAlgorithm = normalizeHmacAlgorithm(algorithm)
         val buffer = ByteBuffer.allocate(8).putLong(counter).array()
-        val macMap = threadLocalMacMap.get()!!
+        val macMap = currentMacMap()
         val hash = try {
-            synchronized(macMap) {
-                val mac = macMap.getOrPut(normalizedAlgorithm) {
-                    Mac.getInstance(normalizedAlgorithm)
-                }
-                mac.init(SecretKeySpec(secretBytes, normalizedAlgorithm))
-                mac.doFinal(buffer)
-            }
+            val mac = macMap.getOrPut(normalizedAlgorithm) { Mac.getInstance(normalizedAlgorithm) }
+            mac.init(SecretKeySpec(secretBytes, normalizedAlgorithm))
+            mac.doFinal(buffer)
         } catch (e: GeneralSecurityException) {
             throw IllegalArgumentException("HMAC 计算初始化失败 ($normalizedAlgorithm)", e)
         }
 
+        try {
+            truncate(hash, digits)
+        } finally {
+            hash.fill(0)
+        }
+    }
+
+    private fun truncate(hash: ByteArray, digits: Int): String {
         val offset = (hash[hash.size - 1].toInt() and 0x0F)
         val binary = ((hash[offset].toInt() and 0x7F) shl 24) or
             ((hash[offset + 1].toInt() and 0xFF) shl 16) or
             ((hash[offset + 2].toInt() and 0xFF) shl 8) or
             (hash[offset + 3].toInt() and 0xFF)
 
-        val mod = if (digits in 1..9) POW10[digits] else 1_000_000
-        val otp = binary % mod
-        return otp.toString().padStart(digits, '0')
+        val width = if (digits in 1..9) digits else 6
+        return (binary % POW10[width]).toString().padStart(width, '0')
     }
 }

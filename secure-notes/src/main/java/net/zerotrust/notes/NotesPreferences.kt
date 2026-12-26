@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import net.zerotrust.crypto.AeadCipher
 import net.zerotrust.crypto.Argon2Kdf
-import net.zerotrust.crypto.BiometricCryptoHelper
 import net.zerotrust.crypto.CharUtils
 import net.zerotrust.crypto.LockTimeoutOption
 import net.zerotrust.crypto.MonotonicAutoLockController
@@ -92,12 +91,7 @@ class NotesPreferences internal constructor(
         prefs.edit().putBoolean(KEY_STARTUP_LOCK, effective).apply()
     }
 
-    fun shouldStartLocked(context: Context): Boolean {
-        if (isStrongBiometricEnabled()) return true
-        if (!isAppStartupLockEnabled()) return false
-        return hasCustomPrivacyPin() ||
-            BiometricCryptoHelper.isBiometricAvailable(context)
-    }
+    fun shouldStartLocked(): Boolean = isStrongBiometricEnabled() || isAppStartupLockEnabled()
 
     fun getLockTimeoutOption(): LockTimeoutOption =
         LockTimeoutOption.fromTimeoutMs(prefs.getLong(KEY_LOCK_TIMEOUT_MS, LockTimeoutOption.MINUTE_1.timeoutMs))

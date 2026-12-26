@@ -158,6 +158,7 @@ fun PrivacyPinVerificationDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.NumberPassword,
+                        autoCorrectEnabled = false,
                         imeAction = ImeAction.Done
                     ),
                     keyboardActions = KeyboardActions(onDone = { submitVerification() }),
@@ -243,6 +244,7 @@ fun PrivacyPinSetupDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.NumberPassword,
+                        autoCorrectEnabled = false,
                         imeAction = ImeAction.Next
                     ),
                     singleLine = true,
@@ -259,6 +261,7 @@ fun PrivacyPinSetupDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.NumberPassword,
+                        autoCorrectEnabled = false,
                         imeAction = ImeAction.Done
                     ),
                     singleLine = true,

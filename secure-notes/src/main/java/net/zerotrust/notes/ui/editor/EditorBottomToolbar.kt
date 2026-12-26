@@ -1,5 +1,6 @@
 package net.zerotrust.notes.ui.editor
 
+import net.zerotrust.ui.components.HardenSensitiveWindow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -251,6 +252,7 @@ fun EditorColorAndLabelSheet(
         sheetState = sheetState,
         containerColor = palette.surface
     ) {
+        HardenSensitiveWindow()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -316,6 +318,7 @@ fun EditorInsertToolsSheet(
 ) {
     val palette = currentKeepPalette()
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = palette.surface) {
+        HardenSensitiveWindow()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

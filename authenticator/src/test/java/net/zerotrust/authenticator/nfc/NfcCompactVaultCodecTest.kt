@@ -133,4 +133,16 @@ class NfcCompactVaultCodecTest {
         assertEquals(55, restored.size)
         assertEquals(accounts.last().counter, restored.last().counter)
     }
+
+    @Test
+    fun estimatedPayloadHonorsShortAndLongNdefOverheadAndMinimumSliceSize() {
+        val accounts = buildSampleAccounts(1)
+        assertEquals(262, NfcCompactVaultCodec.estimateNdefSize(255))
+        assertEquals(266, NfcCompactVaultCodec.estimateNdefSize(256))
+        assertThrows(IllegalArgumentException::class.java) {
+            NfcCompactVaultCodec.estimateSize(accounts, maxPayloadPerCard = 77)
+        }
+        assertTrue(NfcCompactVaultCodec.estimateSize(accounts, 130).firstCardNdefBytes <= 137)
+        assertTrue(NfcCompactVaultCodec.parseVaultShardFrame(ByteArray(8)).isFailure)
+    }
 }

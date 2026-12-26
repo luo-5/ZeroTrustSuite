@@ -1,5 +1,6 @@
 package net.zerotrust.authenticator.ui.sheets
 
+import net.zerotrust.ui.components.HardenSensitiveWindow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ fun AddMethodBottomSheet(
         sheetState = sheetState,
         containerColor = colors.surface
     ) {
+        HardenSensitiveWindow()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -163,6 +165,7 @@ fun AccountActionsBottomSheet(
         sheetState = sheetState,
         containerColor = colors.surface
     ) {
+        HardenSensitiveWindow()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

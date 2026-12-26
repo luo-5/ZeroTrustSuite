@@ -425,7 +425,7 @@ def _scan_versions_from_disk(vault_dir: str) -> List[Dict[str, Any]]:
         f for f in os.listdir(vault_dir)
         if f.startswith("v_") and f.endswith(".json") and VERSION_ID_RE.match(f[:-5])
     ]
-    all_files.sort(reverse=True)  # 最新在最前
+    all_files.sort(key=lambda name: _parse_version_id_parts(name[:-5]), reverse=True)
     versions_meta: List[Dict[str, Any]] = []
     for fname in all_files:
         fpath = os.path.join(vault_dir, fname)
@@ -434,6 +434,8 @@ def _scan_versions_from_disk(vault_dir: str) -> List[Dict[str, Any]]:
             size_bytes = os.path.getsize(fpath)
             with open(fpath, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if not _valid_record(data, v_id):
+                continue
             versions_meta.append({
                 "versionId": v_id,
                 "serverTime": data.get("serverTime", 0),
@@ -445,41 +447,54 @@ def _scan_versions_from_disk(vault_dir: str) -> List[Dict[str, Any]]:
     return versions_meta
 
 
-def _load_or_rebuild_index(vault_dir: str) -> List[Dict[str, Any]]:
-    """
-    O(1) 读取 {vault_dir}/index.json；若旧版 v3 存量金库目录尚未生成索引，
-    则自动惰性扫描 v_*.json 并原子落盘 0600 index.json 一次。
-    调用方必须持有对应金库的 stripe 锁。
-    """
-    index_path = os.path.join(vault_dir, "index.json")
-    if os.path.exists(index_path):
-        try:
-            with open(index_path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            versions = raw.get("versions") if isinstance(raw, dict) else None
-            if isinstance(versions, list):
-                valid = [
-                    item for item in versions
-                    if isinstance(item, dict)
-                    and isinstance(item.get("versionId"), str)
-                    and VERSION_ID_RE.match(item["versionId"])
-                ]
-                return valid
-        except Exception:
-            pass
+def _valid_record(data: Any, version_id: str) -> bool:
+    if not isinstance(data, dict) or data.get("versionId", version_id) != version_id:
+        return False
+    packet = data.get("packet", data)
+    return isinstance(packet, dict) and _validate_packet_schema(packet, True, True)[0]
 
+
+def _index_stamp(vault_dir: str, versions: list, omitted: Optional[set] = None) -> str:
+    """Check the index and file metadata without reading every encrypted version."""
+    files = []
+    with os.scandir(vault_dir) as entries:
+        for entry in entries:
+            if not entry.name.endswith(".json") or not VERSION_ID_RE.fullmatch(entry.name[:-5]):
+                continue
+            if omitted and entry.name[:-5] in omitted:
+                continue
+            info = entry.stat()
+            files.append((entry.name, info.st_size, info.st_mtime_ns))
+    return sha256_hex(json.dumps([sorted(files), versions], sort_keys=True, separators=(",", ":")))
+
+
+def _load_or_rebuild_index(vault_dir: str) -> List[Dict[str, Any]]:
+    """Caller holds the vault lock. Reconcile old, incomplete or out-of-date indexes lazily."""
+    if not os.path.isdir(vault_dir):
+        return []
+    index_path = os.path.join(vault_dir, "index.json")
+    try:
+        with open(index_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        versions = raw.get("versions") if isinstance(raw, dict) else None
+        if isinstance(versions, list) and all(
+            isinstance(item, dict) and isinstance(item.get("versionId"), str)
+            and VERSION_ID_RE.fullmatch(item["versionId"]) for item in versions
+        ) and raw.get("stamp") == _index_stamp(vault_dir, versions):
+            return versions
+    except (OSError, ValueError, RecursionError):
+        pass
     rebuilt = _scan_versions_from_disk(vault_dir)
-    if os.path.isdir(vault_dir):
-        try:
-            _atomic_write_json(index_path, {"version": 1, "versions": rebuilt})
-        except OSError:
-            pass
+    try:
+        _save_index(vault_dir, rebuilt)
+    except OSError:
+        pass
     return rebuilt
 
 
-def _save_index(vault_dir: str, versions: List[Dict[str, Any]]) -> None:
-    index_path = os.path.join(vault_dir, "index.json")
-    _atomic_write_json(index_path, {"version": 1, "versions": versions})
+def _save_index(vault_dir: str, versions: List[Dict[str, Any]], omitted: Optional[set] = None) -> None:
+    index = {"version": 1, "versions": versions, "stamp": _index_stamp(vault_dir, versions, omitted)}
+    _atomic_write_json(os.path.join(vault_dir, "index.json"), index)
 
 
 class _AuthContext:
@@ -832,8 +847,10 @@ class BlindRelayHandler(http.server.BaseHTTPRequestHandler):
         try:
             with open(target_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except FileNotFoundError:
-            self._send_response(404, {"error": f"Version {version_id} not found"})
+            if not _valid_record(data, version_id):
+                raise ValueError("Invalid version record")
+        except (FileNotFoundError, ValueError, RecursionError):
+            self._send_response(404, {"error": "Version unavailable"})
             return
 
         self._send_response(
@@ -907,6 +924,7 @@ class BlindRelayHandler(http.server.BaseHTTPRequestHandler):
 
             # 计算待写入后的总占空间，必要时先按环形策略淘汰最旧版本及最旧 .bak 快照以避免永久 507 锁死
             prune_vids: List[str] = []
+            prune_backups: List[str] = []
             kept_entries = list(index_entries)
             if MAX_VERSIONS > 0 and len(kept_entries) >= MAX_VERSIONS:
                 for item in kept_entries[MAX_VERSIONS - 1:]:
@@ -940,7 +958,7 @@ class BlindRelayHandler(http.server.BaseHTTPRequestHandler):
                         if os.path.exists(bpath):
                             try:
                                 sz = os.lstat(bpath).st_size
-                                os.remove(bpath)
+                                prune_backups.append(bpath)
                                 projected_total -= sz
                             except OSError:
                                 pass
@@ -955,13 +973,6 @@ class BlindRelayHandler(http.server.BaseHTTPRequestHandler):
                     _LAST_VID_SEQ.pop(next(iter(_LAST_VID_SEQ)))
                 _LAST_VID_SEQ[vid_key] = (base_version_id, suffix)
 
-            for old_vid in prune_vids:
-                if VERSION_ID_RE.match(old_vid):
-                    try:
-                        os.remove(os.path.join(ctx.vault_dir, f"{old_vid}.json"))
-                    except OSError:
-                        pass
-
             final_file = os.path.join(ctx.vault_dir, f"{version_id}.json")
             _atomic_write_text(final_file, record_text)
             size_bytes = os.path.getsize(final_file)
@@ -974,9 +985,20 @@ class BlindRelayHandler(http.server.BaseHTTPRequestHandler):
             }
             kept_entries = [item for item in kept_entries if item.get("versionId") != version_id]
             kept_entries.insert(0, new_meta)
-            kept_entries.sort(key=lambda x: x["versionId"], reverse=True)
+            kept_entries.sort(key=lambda x: _parse_version_id_parts(x["versionId"]), reverse=True)
 
-            _save_index(ctx.vault_dir, kept_entries)
+            # Do not discard any usable history until both replacement files are durable.
+            try:
+                _save_index(ctx.vault_dir, kept_entries, set(prune_vids))
+            except OSError:
+                os.remove(final_file)
+                raise
+            obsolete = [os.path.join(ctx.vault_dir, f"{vid}.json") for vid in prune_vids]
+            for old_path in obsolete + prune_backups:
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
             total_versions = len(kept_entries)
 
             # 同锁内无嵌套旋转写入单库最新文件，以便旧版 /pull 客户端兼容且避免 AB-BA 死锁

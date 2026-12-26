@@ -106,6 +106,7 @@ object NfcCompactVaultCodec {
         accounts: List<TotpAccount>,
         maxPayloadPerCard: Int = DEFAULT_MAX_PAYLOAD_PER_CARD
     ): VaultSizeEstimate {
+        require(maxPayloadPerCard >= SHARD_HEADER_SIZE + CRC_SIZE + 64) { "单卡容量设置过小" }
         val raw = serializeAccountsBinary(accounts)
         val compressed = NfcCompactCodecV1Legacy.packWithOptimalCompression(raw)
         try {

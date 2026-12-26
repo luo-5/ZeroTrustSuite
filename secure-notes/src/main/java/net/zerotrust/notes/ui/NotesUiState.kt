@@ -46,6 +46,7 @@ sealed interface NotesSheet {
 @Immutable
 data class NotesUiState(
     val isInitialized: Boolean = false,
+    val finishingLock: Boolean = false,
     val isLocked: Boolean = false,
     val notes: List<SecureNote> = emptyList(),
     val sessionUnlockedNoteIds: Set<String> = emptySet(),
@@ -92,8 +93,10 @@ data class NotesUiState(
     fun dismissSheet(): NotesUiState = copy(activeSheet = NotesSheet.None)
 
     fun locked(): NotesUiState = copy(
+        isInitialized = true,
         isLocked = true,
         notes = emptyList(),
+        customLabels = emptyList(),
         sessionUnlockedNoteIds = emptySet(),
         selectedNoteIds = emptySet(),
         selectedLabelFilter = null,

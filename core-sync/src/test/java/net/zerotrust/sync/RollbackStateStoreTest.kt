@@ -207,4 +207,36 @@ class RollbackStateStoreTest {
         assertEquals(8L, store.getState(SyncNamespace.AUTHENTICATOR, vaultA).highWaterSeq)
         assertEquals(hash1, store.getState(SyncNamespace.AUTHENTICATOR, vaultA).lastCipherHash)
     }
+
+    @Test
+    fun relaySwitchSeparatesWatermarksAndAdoptsOriginalKeys() {
+        val namespace = SyncNamespace.AUTHENTICATOR
+        val first = "https://relay.example.com/api/sync"
+        val storage = RollbackStateStore.InMemoryStorage()
+        RollbackStateStore(storage).recordAccepted(namespace, vaultA, 8, hash1)
+        val store = RollbackStateStore(storage, RollbackStateStore.relayId(namespace, first))
+        val alias = store.forRelay(namespace, "https://RELAY.example.com:443/api/sync/auth/")
+        assertEquals(8L, alias.getState(namespace, vaultA).highWaterSeq)
+        val second = store.forRelay(namespace, "$first/backup")
+        assertEquals(0L, second.getState(namespace, vaultA).highWaterSeq)
+        second.recordAccepted(namespace, vaultA, 2, hash2)
+        assertEquals(8L, store.forRelay(namespace, first).getState(namespace, vaultA).highWaterSeq)
+        assertEquals(2L, store.forRelay(namespace, "$first/backup/").getState(namespace, vaultA).highWaterSeq)
+    }
+
+    @Test
+    fun concurrentEqualSequenceCommitKeepsFirstAcceptedHash() {
+        val store = RollbackStateStore(RollbackStateStore.InMemoryStorage())
+        val namespace = SyncNamespace.SECURE_NOTES
+        store.recordAccepted(namespace, vaultA, 4, hash1)
+        store.recordAccepted(namespace, vaultA, 4, hash2)
+        assertEquals(hash1, store.getState(namespace, vaultA).lastCipherHash)
+    }
+
+    @Test
+    fun uncommittedRelayBindingCannotSilentlyStartANewChain() {
+        val store = RollbackStateStore(RollbackStateStore.InMemoryStorage(), "")
+        val result = runCatching { store.forRelay(SyncNamespace.AUTHENTICATOR, "https://example.invalid") }
+        org.junit.Assert.assertTrue(result.isFailure)
+    }
 }

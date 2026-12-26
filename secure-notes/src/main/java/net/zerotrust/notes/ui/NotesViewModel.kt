@@ -53,6 +53,11 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         autoLockController = autoLockController,
         sessionGuard = sessionGuard,
         syncDelegate = syncDelegate,
+        onLock = {
+            net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
+            activeDirtyDraft = null
+            clearPendingExportStates()
+        },
         uiState = _uiState
     )
 
@@ -71,6 +76,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         pendingExports.clearAll()
+        activeDirtyDraft = null
+        sessionGuard.invalidateOnLock()
+        syncDelegate.cancelPending()
+        repo.lockVault()
+        net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
+        _uiState.update { it.locked() }
         super.onCleared()
     }
 
@@ -78,23 +89,16 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.vaultErrorFlow.collect { err -> _uiState.update { it.copy(vaultError = err) } }
         }
-        if (!_uiState.value.isLocked) {
-            val gen = sessionGuard.current()
-            viewModelScope.launch {
-                val loaded = repo.unlockAndLoadNotes()
-                if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
-                _uiState.update { syncDelegate.withSnapshotMeta(it.unlocked(loaded)) }
-            }
-        }
+        if (!_uiState.value.isLocked) onUnlocked()
     }
 
     private fun buildInitialState(): NotesUiState {
         val prefs = repo.preferences
-        val startLocked = prefs.shouldStartLocked(getApplication())
+        val startLocked = prefs.shouldStartLocked()
         return NotesUiState(
             isInitialized = startLocked,
             isLocked = startLocked,
-            customLabels = prefs.getCustomLabels(),
+            customLabels = if (startLocked) emptyList() else prefs.getCustomLabels(),
             isGridView = prefs.isGridView(),
             themeMode = prefs.getThemeMode(),
             startupLockEnabled = prefs.isAppStartupLockEnabled(),
@@ -335,25 +339,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         isChangingConfigurations = isChangingConfigurations,
         activeDirtyDraft = activeDirtyDraft,
         flushDirtyDraft = { dirty -> commitEditorChanges(dirty, hasUnsavedChanges = true, closeEditor = false) },
-        clearActiveDraft = { activeDirtyDraft = null }
     )
 
     fun onAppForegrounded(isChangingConfigurations: Boolean) = securityDelegate.onAppForegrounded(
         isChangingConfigurations = isChangingConfigurations,
         activeDirtyDraft = activeDirtyDraft,
-        clearActiveDraft = { activeDirtyDraft = null }
     )
 
     fun lockVaultNow(isManualTrigger: Boolean = false) {
-        val previousLocked = _uiState.value.isLocked
         securityDelegate.lockVaultNow(
             activeDirtyDraft = activeDirtyDraft,
-            clearActiveDraft = { activeDirtyDraft = null },
             isManualTrigger = isManualTrigger
         )
-        if (_uiState.value.isLocked && !previousLocked) {
-            clearPendingExportStates()
-        }
     }
     fun onStrongBiometricUnwrapped(rawKeyBytes: ByteArray) = securityDelegate.onStrongBiometricUnwrapped(rawKeyBytes)
     fun onBiometricKeyInvalidated() = securityDelegate.onBiometricKeyInvalidated()

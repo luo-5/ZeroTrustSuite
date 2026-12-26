@@ -17,7 +17,9 @@ import java.util.concurrent.ConcurrentHashMap
  * 5. SharedPreferencesStorage 使用同步 .commit() 与进程级 (prefsName, namespace, vaultId) 锁，消除强杀丢状态与多实例竞态。
  */
 class RollbackStateStore(
-    private val storage: Storage
+    private val storage: Storage,
+    private val originalRelay: String? = null,
+    private val relayPrefix: String = ""
 ) {
     interface Storage {
         val lockScopeId: String
@@ -57,11 +59,12 @@ class RollbackStateStore(
             updatedKey: String,
             updatedAtMs: Long
         ) {
-            prefs.edit()
+            val saved = prefs.edit()
                 .putLong(seqKey, seq)
                 .putString(hashKey, hash)
                 .putLong(updatedKey, updatedAtMs)
                 .commit()
+            check(saved) { "同步水位未写入磁盘" }
         }
 
         override fun removeState(seqKey: String, hashKey: String, updatedKey: String) {
@@ -74,8 +77,8 @@ class RollbackStateStore(
     }
 
     class InMemoryStorage : Storage {
-        private val longs = mutableMapOf<String, Long>()
-        private val strings = mutableMapOf<String, String>()
+        private val longs = ConcurrentHashMap<String, Long>()
+        private val strings = ConcurrentHashMap<String, String>()
 
         override fun getLong(key: String, defaultValue: Long): Long = longs[key] ?: defaultValue
 
@@ -118,6 +121,15 @@ class RollbackStateStore(
         data class ForkOrSubstitutionBlocked(
             val reason: String
         ) : ValidationResult()
+    }
+
+    /** The original relay keeps all legacy keys, even for vaults not yet unlocked after upgrade. */
+    fun forRelay(namespace: SyncNamespace, baseUrl: String): RollbackStateStore {
+        val original = originalRelay ?: return this
+        check(original.isNotEmpty()) { "中继同步状态未保存，请检查存储空间后重试" }
+        val scope = relayId(namespace, baseUrl)
+        val prefix = if (scope == original) "" else "${scope}_"
+        return if (prefix == relayPrefix) this else RollbackStateStore(storage, original, prefix)
     }
 
     fun getState(namespace: SyncNamespace, vaultId: String): WatermarkState =
@@ -230,7 +242,7 @@ class RollbackStateStore(
         if (seq < current.highWaterSeq) {
             return@synchronized
         }
-        if (seq == current.highWaterSeq && current.lastCipherHash.isNotBlank() && normalizedHash.isBlank()) {
+        if (seq == current.highWaterSeq && current.lastCipherHash.isNotBlank()) {
             return@synchronized
         }
         val keys = keysFor(namespace, vaultId)
@@ -299,7 +311,7 @@ class RollbackStateStore(
     private fun keysFor(namespace: SyncNamespace, vaultId: String): StateKeys {
         val cleanVaultId = vaultId.trim().lowercase(Locale.US)
         require(cleanVaultId.isNotEmpty()) { "vaultId must not be blank" }
-        val prefix = "${namespace.wireValue}_$cleanVaultId"
+        val prefix = "$relayPrefix${namespace.wireValue}_$cleanVaultId"
         return StateKeys(
             seqKey = "${prefix}_seq",
             hashKey = "${prefix}_hash",
@@ -310,13 +322,39 @@ class RollbackStateStore(
     private fun lockFor(namespace: SyncNamespace, vaultId: String): Any {
         val cleanVaultId = vaultId.trim().lowercase(Locale.US)
         require(cleanVaultId.isNotEmpty()) { "vaultId must not be blank" }
-        val key = "${storage.lockScopeId}|${namespace.wireValue}|$cleanVaultId"
+        val key = "${storage.lockScopeId}|$relayPrefix${namespace.wireValue}|$cleanVaultId"
         return processVaultLocks.computeIfAbsent(key) { Any() }
     }
 
     companion object {
         const val DEFAULT_PREFS_NAME = "zt_sync_rollback_guard"
         private val processVaultLocks = ConcurrentHashMap<String, Any>()
+
+        internal fun relayId(namespace: SyncNamespace, url: String): String {
+            val endpoint = RelayEndpointValidator.resolveVersionEndpoint(url, namespace)
+            val uri = java.net.URI(endpoint).normalize()
+            val scheme = uri.scheme.lowercase(Locale.ROOT)
+            val host = uri.host.lowercase(Locale.ROOT)
+            val port = if (uri.port >= 0) uri.port else if (scheme == "https") 443 else 80
+            val canonical = "$scheme://$host:$port${uri.rawPath}"
+            return java.security.MessageDigest.getInstance("SHA-256")
+                .digest(canonical.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+
+        @Synchronized
+        fun createForRelay(context: Context, namespace: SyncNamespace, activeUrl: String): RollbackStateStore {
+            val prefs = context.applicationContext.getSharedPreferences(DEFAULT_PREFS_NAME, Context.MODE_PRIVATE)
+            val name = "${namespace.wireValue}_original_relay"
+            val original = prefs.getString(name, null) ?: run {
+                val scope = try {
+                    relayId(namespace, activeUrl)
+                } catch (_: Exception) {
+                    relayId(namespace, namespace.defaultBaseUrl)
+                }
+                if (prefs.edit().putString(name, scope).commit()) scope else ""
+            }
+            return RollbackStateStore(SharedPreferencesStorage(context), original)
+        }
 
         fun create(context: Context, prefsName: String = DEFAULT_PREFS_NAME): RollbackStateStore {
             return RollbackStateStore(SharedPreferencesStorage(context, prefsName))

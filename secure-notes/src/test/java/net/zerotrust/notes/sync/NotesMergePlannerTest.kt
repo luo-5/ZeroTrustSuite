@@ -207,5 +207,26 @@ class NotesMergePlannerTest {
         assertTrue(conflictPlan.forkedNotes.single().title.contains("云端副本"))
         assertTrue("冲突副本" in conflictPlan.forkedNotes.single().tags)
     }
-}
 
+    @Test
+    fun deletionRetiresOriginalIdButPreservesConcurrentChanges() {
+        val base = SecureNote(id = "a", title = "local", content = "before", updatedAt = 12)
+        val hashes = mapOf(base.id to NotesMergePlanner.computeContentHash(base))
+        for (time in listOf(12L, 30L)) {
+            val edited = base.copy(content = "after", updatedAt = time)
+            for (localChange in listOf(true, false)) {
+                val result = NotesMergePlanner.planMerge(
+                    if (localChange) listOf(edited) else emptyList(),
+                    if (localChange) emptyList() else listOf(edited),
+                    setOf(base.id), baselineHashes = hashes
+                )
+                assertEquals(1, result.conflictedCount)
+                assertNotEquals(base.id, result.mergedNotes.single().id)
+                assertEquals("after", result.mergedNotes.single().content)
+            }
+        }
+        assertTrue(NotesMergePlanner.planMerge(
+            listOf(base), emptyList(), setOf(base.id), baselineHashes = hashes
+        ).mergedNotes.isEmpty())
+    }
+}

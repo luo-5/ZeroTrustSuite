@@ -1,5 +1,8 @@
 package net.zerotrust.ui.sync
 
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -177,6 +180,8 @@ internal fun SyncKeyManagementSection(
 
     OutlinedTextField(
         value = customKeyInput,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        visualTransformation = PasswordVisualTransformation(),
         onValueChange = onCustomKeyInputChange,
         label = { Text("设置自定义同步密钥（至少 ${SyncKeyStore.MIN_CUSTOM_KEY_LENGTH} 位）") },
         enabled = !isBusy,

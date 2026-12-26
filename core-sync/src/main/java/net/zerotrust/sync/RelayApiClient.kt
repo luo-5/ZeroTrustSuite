@@ -147,13 +147,12 @@ object RelayApiClient {
                 val msg = RelayEndpointValidator.sanitizeErrorSummary(json.optString("message", "全密文同步成功"))
                 Result.success(msg.ifEmpty { "全密文同步成功" })
             } else {
-                val safeErr = RelayEndpointValidator.sanitizeErrorSummary(response.body)
-                Result.failure(Exception("服务器响应异常 (${response.statusCode}): $safeErr"))
+                Result.failure(Exception(RelayErrors.status(response.statusCode)))
             }
         } catch (e: SecurityException) {
             Result.failure(e)
         } catch (e: Exception) {
-            Result.failure(Exception("连接同步服务器失败: ${RelayEndpointValidator.sanitizeErrorSummary(e.message)}", e))
+            Result.failure(RelayErrors.connection(e))
         }
     }
 
@@ -185,14 +184,14 @@ object RelayApiClient {
                 }
                 404 -> PullOutcome.EmptyVault
                 else -> PullOutcome.Failure(
-                    error = Exception("拉取失败 (${response.statusCode}): ${RelayEndpointValidator.sanitizeErrorSummary(response.body)}"),
+                    error = Exception(RelayErrors.status(response.statusCode)),
                     httpCode = response.statusCode
                 )
             }
         } catch (e: SecurityException) {
             PullOutcome.Failure(e)
         } catch (e: Exception) {
-            PullOutcome.Failure(Exception("连接同步服务器失败: ${RelayEndpointValidator.sanitizeErrorSummary(e.message)}", e))
+            PullOutcome.Failure(RelayErrors.connection(e))
         }
     }
 
@@ -230,14 +229,14 @@ object RelayApiClient {
                 )
             } else {
                 VersionPushOutcome.Failure(
-                    error = Exception("创建版本失败 (${response.statusCode}): ${RelayEndpointValidator.sanitizeErrorSummary(response.body)}"),
+                    error = Exception(RelayErrors.status(response.statusCode)),
                     httpCode = response.statusCode
                 )
             }
         } catch (e: SecurityException) {
             VersionPushOutcome.Failure(e)
         } catch (e: Exception) {
-            VersionPushOutcome.Failure(Exception("连接同步服务器失败: ${RelayEndpointValidator.sanitizeErrorSummary(e.message)}", e))
+            VersionPushOutcome.Failure(RelayErrors.connection(e))
         }
     }
 
@@ -267,34 +266,35 @@ object RelayApiClient {
                 val json = JSONObject(response.body)
                 val totalVersions = json.optInt("totalVersions", 0)
                 val maxVersions = json.optInt("maxVersions", 300)
-                val versionsArray = json.optJSONArray("versions")
+                val versionsArray = json.getJSONArray("versions")
                 val list = mutableListOf<RemoteVersionMeta>()
-                if (versionsArray != null) {
-                    for (i in 0 until versionsArray.length()) {
-                        val obj = versionsArray.getJSONObject(i)
-                        val versionId = obj.getString("versionId")
-                        validateVersionId(versionId)
-                        list.add(
-                            RemoteVersionMeta(
-                                versionId = versionId,
-                                serverTime = obj.optLong("serverTime", 0L),
-                                clientTime = obj.optLong("clientTime", 0L),
-                                sizeBytes = obj.optLong("sizeBytes", 0L)
-                            )
+                if (totalVersions > 0 && versionsArray.length() == 0) {
+                    throw org.json.JSONException("Incomplete version listing")
+                }
+                for (i in 0 until versionsArray.length()) {
+                    val obj = versionsArray.getJSONObject(i)
+                    val versionId = obj.getString("versionId")
+                    validateVersionId(versionId)
+                    list.add(
+                        RemoteVersionMeta(
+                            versionId = versionId,
+                            serverTime = obj.optLong("serverTime", 0L),
+                            clientTime = obj.optLong("clientTime", 0L),
+                            sizeBytes = obj.optLong("sizeBytes", 0L)
                         )
-                    }
+                    )
                 }
                 VersionListOutcome.Success(totalVersions, maxVersions, list)
             } else {
                 VersionListOutcome.Failure(
-                    error = Exception("获取版本列表失败 (${response.statusCode}): ${RelayEndpointValidator.sanitizeErrorSummary(response.body)}"),
+                    error = Exception(RelayErrors.status(response.statusCode)),
                     httpCode = response.statusCode
                 )
             }
         } catch (e: SecurityException) {
             VersionListOutcome.Failure(e)
         } catch (e: Exception) {
-            VersionListOutcome.Failure(Exception("连接同步服务器失败: ${RelayEndpointValidator.sanitizeErrorSummary(e.message)}", e))
+            VersionListOutcome.Failure(RelayErrors.connection(e))
         }
     }
 
@@ -340,14 +340,14 @@ object RelayApiClient {
                 }
                 404 -> VersionFetchOutcome.NotFound
                 else -> VersionFetchOutcome.Failure(
-                    error = Exception("获取版本详情失败 (${response.statusCode}): ${RelayEndpointValidator.sanitizeErrorSummary(response.body)}"),
+                    error = Exception(RelayErrors.status(response.statusCode)),
                     httpCode = response.statusCode
                 )
             }
         } catch (e: SecurityException) {
             VersionFetchOutcome.Failure(e)
         } catch (e: Exception) {
-            VersionFetchOutcome.Failure(Exception("连接同步服务器失败: ${RelayEndpointValidator.sanitizeErrorSummary(e.message)}", e))
+            VersionFetchOutcome.Failure(RelayErrors.connection(e))
         }
     }
 

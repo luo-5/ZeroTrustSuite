@@ -181,4 +181,34 @@ class ShamirAndNfcCodecTest {
             Arrays.fill(ok.syncKeyChars, '\u0000')
         }
     }
+
+    @Test
+    fun shareCardRejectsInvalidThresholdsAndDuplicateScans() {
+        val scope = NfcShamirCodec.AppScope.values().first()
+        val chars = SyncKeyStore.generateRandomSyncKeyChars()
+        try {
+            for (k in listOf(0, 3)) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    NfcShamirCodec.createShareCards(chars, scope, k, 2)
+                }
+            }
+            val cards = NfcShamirCodec.createShareCards(chars, scope, 2, 2)
+            try {
+                val card = cards.first()
+                assertTrue(card.estimatedNdefBytes <= 137)
+                val scan = NfcShamirCodec.parseShareFrame(card.payloadBytes).getOrThrow()
+                try {
+                    assertTrue(NfcShamirCodec.reconstructSyncKey(listOf(scan, scan), scope)
+                        is NfcShamirCodec.ReconstructResult.Failure)
+                } finally {
+                    scan.wipe()
+                }
+                assertTrue(NfcShamirCodec.parseShareFrame(ByteArray(5)).isFailure)
+            } finally {
+                cards.forEach { it.wipe() }
+            }
+        } finally {
+            chars.fill(0.toChar())
+        }
+    }
 }

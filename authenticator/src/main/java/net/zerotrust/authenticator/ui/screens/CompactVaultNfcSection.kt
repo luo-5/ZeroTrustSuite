@@ -278,17 +278,21 @@ internal fun CompactVaultNfcScreen(
                                 return@launch
                             }
                             val passChars = keyRes.getOrThrow()
-                            if (passChars.size < 6) {
-                                Arrays.fill(passChars, '\u0000'); isBusy = false; isError = true
-                                statusText = "加密口令至少需要 6 位"
-                                return@launch
-                            }
-                            val res = runCatching {
-                                withContext(Dispatchers.Default) {
-                                    NfcCompactVaultCodec.encodeEncryptedVaultCards(accounts, passChars)
+                            val res = try {
+                                if (passChars.size < 6) {
+                                    isError = true
+                                    statusText = "加密口令至少需要 6 位"
+                                    return@launch
                                 }
+                                runCatching {
+                                    withContext(Dispatchers.Default) {
+                                        NfcCompactVaultCodec.encodeEncryptedVaultCards(accounts, passChars)
+                                    }
+                                }
+                            } finally {
+                                passChars.fill('\u0000')
+                                isBusy = false
                             }
-                            Arrays.fill(passChars, '\u0000'); isBusy = false
                             res.onSuccess { cards ->
                                 encodedCards.forEach { it.wipe() }; encodedCards = cards; writeIdx = 0; writtenUids = emptySet()
                                 statusText = "已准备就绪（共 ${cards.size} 张），请将 NTAG216 贴近手机 NFC 区域"
@@ -346,10 +350,14 @@ internal fun CompactVaultNfcScreen(
                                         return@launch
                                     }
                                     val passChars = keyRes.getOrThrow()
-                                    val res = withContext(Dispatchers.Default) {
-                                        NfcCompactVaultCodec.decodeEncryptedVaultCards(collectedShards, passChars)
+                                    val res = try {
+                                        withContext(Dispatchers.Default) {
+                                            NfcCompactVaultCodec.decodeEncryptedVaultCards(collectedShards, passChars)
+                                        }
+                                    } finally {
+                                        passChars.fill('\u0000')
+                                        isBusy = false
                                     }
-                                    Arrays.fill(passChars, '\u0000'); isBusy = false
                                     res.onSuccess { restored -> wipeSecrets(); onAccountsRestored(restored) }
                                         .onFailure { err -> isError = true; statusText = err.message ?: "解密失败" }
                                 }
