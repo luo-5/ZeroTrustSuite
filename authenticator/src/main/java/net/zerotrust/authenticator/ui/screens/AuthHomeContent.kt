@@ -232,11 +232,13 @@ fun AuthHomeContent(
                                     )
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Shield,
-                                        contentDescription = "安全与同步枢纽",
-                                        tint = colors.primary
-                                    )
+                                    net.zerotrust.ui.sync.SyncHubBadge(uiState.autoSync, uiState.isSyncing) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Shield,
+                                            contentDescription = "安全与同步枢纽",
+                                            tint = colors.primary
+                                        )
+                                    }
                                 }
                             }
                             DropdownMenu(

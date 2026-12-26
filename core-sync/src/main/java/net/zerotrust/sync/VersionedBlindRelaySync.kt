@@ -68,6 +68,36 @@ class VersionedBlindRelaySync<TSnapshot>(
         val blockedVersions: List<Pair<String, String>>
     )
 
+    /**
+     * An empty version index can still have a scoped single-packet legacy vault.
+     * Only a fresh relay with a confirmed empty slot permits a first push.
+     */
+    suspend fun initialSnapshot(relay: RelayConnection, key: CharArray): TSnapshot? =
+        withContext(Dispatchers.Default) {
+            val store = rollbackStore.forRelay(namespace, relay.baseUrl)
+            val id = SyncKeyStore.deriveVaultId(key, namespace.wireValue)
+            check(store.getState(namespace, id).highWaterSeq == 0L) {
+                "已同步的云端版本列表变为空，请核对中继与历史记录"
+            }
+            when (val pull = RelayApiClient.pullPacket(relay.baseUrl, namespace, key, relay.admissionKey, userAgent)) {
+                RelayApiClient.PullOutcome.EmptyVault -> null
+                is RelayApiClient.PullOutcome.Failure -> throw pull.error
+                is RelayApiClient.PullOutcome.Success -> {
+                    ensureActive()
+                    LegacyEnvelopeDecoder.decode(pull.packetJson, key, namespace).use { packet ->
+                        val decision = store.validateIncoming(namespace, id, packet.seq, packet.prevHash, packet.cipherHash)
+                        check(decision is RollbackStateStore.ValidationResult.Accepted ||
+                            decision is RollbackStateStore.ValidationResult.AlreadyAtLatest) { "旧版云端数据与本地记录不符" }
+                        // Only the authenticated inner JSON is supplied to the merge planner.
+                        val snapshot = decodeJsonSnapshot(packet.plainJsonBytes)
+                        ensureActive()
+                        if (packet.seq > 0) store.recordAccepted(namespace, id, packet.seq, packet.cipherHash)
+                        snapshot
+                    }
+                }
+            }
+        }
+
     suspend fun listRecentVersions(
         serverBaseUrl: String,
         syncKeyChars: CharArray,

@@ -27,6 +27,7 @@ internal class AccountVaultDiskStore(
     initiallyLocked: Boolean
 ) {
     val ioMutex = Mutex()
+    @Volatile var onMutation: () -> Unit = {}
     val cacheLock = Any()
 
     @Volatile var cachedAccounts: List<TotpAccount>? = null
@@ -74,13 +75,15 @@ internal class AccountVaultDiskStore(
     fun commitListLocked(
         list: List<TotpAccount>,
         permanent: Set<String> = emptySet(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        local: Boolean = true
     ): List<TotpAccount> {
         val (discarded, retained) = AccountVaultHelpers.deduplicateAccounts(list).partition {
             it.isTrashed && (it.id in permanent || AccountPolicy.expired(it, nowMs))
         }
         val sorted = AccountVaultHelpers.sortAccounts(retained)
         if (!persistVaultInternal(sorted)) return synchronized(cacheLock) { cachedAccounts.orEmpty() }
+        if (local || discarded.isNotEmpty()) onMutation()
         if (discarded.isNotEmpty()) {
             securityPrefs.recordDeletedAccounts(discarded)
             TotpGenerator.clearCache()
@@ -262,6 +265,7 @@ internal class AccountVaultDiskStore(
                 val clean = AccountVaultHelpers.sortAccounts(AccountVaultHelpers.deduplicateAccounts(accounts))
                 check(persistVaultInternal(clean, recovering = true)) { "快照还原未写入磁盘" }
                 tombs?.let { securityPrefs.setDeletedTombstones(it) }
+                onMutation()
                 synchronized(cacheLock) {
                     if (isVaultLocked) throw SecurityException("金库已锁定")
                     cachedAccounts = clean

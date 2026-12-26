@@ -4,6 +4,12 @@ import net.zerotrust.crypto.SyncKeyStore
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Arrays
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * 中继底层安全 HTTP 传输层（供 RelayApiClient 内部复用，保持单文件紧凑 <= 420 行）。
@@ -20,7 +26,7 @@ internal object RelayHttpTransport {
         val body: String
     )
 
-    fun executeJsonRequest(
+    suspend fun executeJsonRequest(
         urlString: String,
         method: String,
         bodyJson: String?,
@@ -32,6 +38,7 @@ internal object RelayHttpTransport {
         maxResponseBytes: Int = RelayEndpointValidator.MAX_RESPONSE_BYTES,
         admissionProbe: Boolean = false
     ): HttpResponse {
+        currentCoroutineContext().ensureActive()
         RelayEndpointValidator.validateHeaderValue("User-Agent", userAgent)
         var conn: HttpURLConnection? = null
         val keyCopy = syncKeyChars?.clone()
@@ -71,32 +78,65 @@ internal object RelayHttpTransport {
                 }
             }
 
-            if (bodyJson != null) {
-                val payloadBytes = bodyJson.toByteArray(Charsets.UTF_8)
-                try {
-                    conn.outputStream.use { os -> os.write(payloadBytes) }
-                } finally {
-                    payloadBytes.fill(0)
+            keyCopy?.fill('\u0000')
+            admissionCopy?.fill('\u0000')
+            val live = conn
+            return suspendCancellableCoroutine { request ->
+                request.invokeOnCancellation {
+                    // Some platform disconnect implementations block. Keep the lock callback fast.
+                    Dispatchers.IO.dispatch(EmptyCoroutineContext) { runCatching { live.disconnect() } }
                 }
+                request.resumeWith(runCatching {
+                    exchange(live, bodyJson, maxResponseBytes) {
+                        if (!request.isActive) throw CancellationException("Relay operation cancelled")
+                    }
+                })
             }
-
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                conn.errorStream?.close()
-                if (code in 300..399) throw SecurityException(RelayErrors.status(code))
-                return HttpResponse(code, "")
-            }
-            val body = conn.inputStream.use { stream ->
-                if (conn.contentLengthLong > maxResponseBytes.toLong()) {
-                    throw SecurityException("中继响应超过大小上限")
-                }
-                RelayEndpointValidator.readBoundedUtf8(stream, maxResponseBytes)
-            }
-            return HttpResponse(statusCode = code, body = body)
         } finally {
             if (keyCopy != null) Arrays.fill(keyCopy, '\u0000')
             if (admissionCopy != null) Arrays.fill(admissionCopy, '\u0000')
             conn?.disconnect()
         }
+    }
+
+    private fun exchange(
+        conn: HttpURLConnection,
+        bodyJson: String?,
+        maxResponseBytes: Int,
+        checkActive: () -> Unit
+    ): HttpResponse {
+        checkActive()
+        if (bodyJson != null) {
+            val payloadBytes = bodyJson.toByteArray(Charsets.UTF_8)
+            try {
+                conn.outputStream.use { os ->
+                    var offset = 0
+                    while (offset < payloadBytes.size) {
+                        checkActive()
+                        val length = minOf(8192, payloadBytes.size - offset)
+                        os.write(payloadBytes, offset, length)
+                        offset += length
+                    }
+                }
+            } finally {
+                payloadBytes.fill(0)
+            }
+        }
+
+        checkActive()
+        val code = conn.responseCode
+        checkActive()
+        if (code !in 200..299) {
+            conn.errorStream?.close()
+            if (code in 300..399) throw SecurityException(RelayErrors.status(code))
+            return HttpResponse(code, "")
+        }
+        val body = conn.inputStream.use { stream ->
+            if (conn.contentLengthLong > maxResponseBytes.toLong()) {
+                throw SecurityException("中继响应超过大小上限")
+            }
+            RelayEndpointValidator.readBoundedUtf8(stream, maxResponseBytes)
+        }
+        return HttpResponse(statusCode = code, body = body)
     }
 }

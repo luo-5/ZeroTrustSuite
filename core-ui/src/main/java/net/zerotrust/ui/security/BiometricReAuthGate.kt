@@ -58,6 +58,10 @@ enum class ReAuthAction(
         promptTitle = "验证身份以重置损坏金库",
         promptSubtitle = "确认已完成故障排查并允许重置本地金库句柄"
     ),
+    ENABLE_AUTO_SYNC(
+        promptTitle = "验证身份以更改自动同步设置",
+        promptSubtitle = "应用将在前台解锁时与当前节点自动合并和上传加密金库"
+    ),
     EXPORT_EMERGENCY_KIT(
         promptTitle = "验证身份以导出纸质应急恢复单",
         promptSubtitle = "PDF 包含完整同步密钥，只应保存在可信的离线位置"

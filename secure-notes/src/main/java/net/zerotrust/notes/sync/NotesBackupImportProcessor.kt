@@ -147,7 +147,6 @@ internal object NotesBackupImportProcessor {
         }
 
         check(!repo.isLocked())
-        repo.savePreOpSnapshot().getOrThrow()
         val allDeleted = localDeleted + effectiveRemoteDeleted
         val plan = NotesMergePlanner.planMerge(
             localNotes = latestLocal,
@@ -156,7 +155,16 @@ internal object NotesBackupImportProcessor {
             baselineHashes = repo.getSyncBaselineHashes(),
             preserveDeletedEdits = !offerDeletedRecovery
         )
-        repo.saveNotes(plan.mergedNotes, allDeleted)
+        // Leave a live editor's base intact. A manual sync can review a conflicting server
+        // change once editing finishes. No editor data enters a background worker.
+        if (!commitSyncMetaImmediately) repo.editingNoteId()?.let { id ->
+            val original = latestLocal.singleOrNull { it.id == id }
+            val merged = plan.mergedNotes.singleOrNull { it.id == id }
+            check(original == merged || (original != null && merged != null &&
+                NotesMergePlanner.isContentEquivalent(original, merged))) { "请完成编辑后再同步" }
+        }
+        repo.savePreOpSnapshot().getOrThrow()
+        repo.saveNotes(plan.mergedNotes, allDeleted, twoWaySync = !commitSyncMetaImmediately)
         check(!repo.isLocked() && repo.getLastVaultError() == null)
         repo.mergeDeletedNoteIds(effectiveRemoteDeleted)
         if (commitSyncMetaImmediately) {

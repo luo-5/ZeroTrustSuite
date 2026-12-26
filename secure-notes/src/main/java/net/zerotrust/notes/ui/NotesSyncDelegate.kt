@@ -1,6 +1,13 @@
 package net.zerotrust.notes.ui
 
+import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import net.zerotrust.sync.AutoSyncResult
+import net.zerotrust.sync.sessionAutoSync
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import net.zerotrust.sync.SyncOperation
@@ -14,6 +21,7 @@ import net.zerotrust.sync.VersionedBlindRelaySync
 import java.util.Arrays
 
 internal class NotesSyncDelegate(
+    context: Context,
     private val scope: CoroutineScope,
     private val repo: NotesVaultRepository,
     private val syncCoordinator: NotesSyncCoordinator,
@@ -24,6 +32,50 @@ internal class NotesSyncDelegate(
         val message = repo.getLastVaultError()?.takeIf { it == net.zerotrust.notes.NotesVaultEncoding.LIMIT_MESSAGE }
             ?: "操作未完成，请检查金库、密钥和本地存储后重试"
         uiState.update { it.withSyncBusy(false, message, isError = true).copy(snackbarMessage = message) }
+    }
+
+    val autoSync = sessionAutoSync(
+        context, scope,
+        ready = uiState.map { state ->
+            state.isInitialized && !state.isLocked && state.vaultError == null && state.activeSheet == NotesSheet.None &&
+                (state.route == NotesRoute.Board || state.route is NotesRoute.Editor || state.route == NotesRoute.SyncCenter)
+        },
+        unlocked = { !uiState.value.isLocked && repo.isUnlocked() && repo.getLastVaultError() == null },
+        attempt = ::syncQuietly
+    )
+
+    init {
+        repo.onMutation = autoSync::markLocalChange
+        repo.editingNoteId = { (uiState.value.route as? NotesRoute.Editor)?.initialNote?.id }
+        scope.launch { autoSync.status.collect { value -> uiState.update { it.copy(autoSync = value) } } }
+    }
+
+    private fun classify(outcome: NotesSyncActionOutcome): AutoSyncResult = when (outcome) {
+        is NotesSyncActionOutcome.Completed ->
+            if (outcome.uploadFailed) AutoSyncResult.UPLOAD_FAILED else AutoSyncResult.SYNCED
+        is NotesSyncActionOutcome.Failure -> AutoSyncResult.FAILED
+        else -> AutoSyncResult.REVIEW
+    }
+
+    private suspend fun syncQuietly(): AutoSyncResult = operation.runAutomatic {
+        if (uiState.value.isSyncing) return@runAutomatic AutoSyncResult.BUSY
+        val gen = sessionGuard.current()
+        uiState.update { it.withSyncBusy(true, "正在自动同步…") }
+        try {
+            val outcome = syncCoordinator.syncNow()
+            currentCoroutineContext().ensureActive()
+            if (outcome is NotesSyncActionOutcome.Completed && sessionGuard.isActive(gen, repo::isLocked)) {
+                val notes = repo.loadNotes()
+                if (sessionGuard.isActive(gen, repo::isLocked)) {
+                    uiState.update { withSnapshotMeta(it.copy(notes = notes)) }
+                }
+            }
+            classify(outcome)
+        } finally {
+            if (sessionGuard.isActive(gen, repo::isLocked)) {
+                uiState.update { if (it.syncStatusMessage == "正在自动同步…") it.withSyncBusy(false, null) else it }
+            }
+        }
     }
 
     fun cancelPending() = operation.cancel()
@@ -53,7 +105,7 @@ internal class NotesSyncDelegate(
         val gen = sessionGuard.current()
         operation.launch {
             uiState.update { it.withSyncBusy(true, "正在与零知识盲中继同步...") }
-            val outcome = syncCoordinator.syncNow()
+            val outcome = autoSync.manualSync(syncCoordinator::syncNow, ::classify)
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
             handleSyncOutcome(outcome)
         }
@@ -210,6 +262,7 @@ internal class NotesSyncDelegate(
 
     fun notifySyncKeyChanged() {
         resetSyncContext()
+        autoSync.contextChanged()
     }
 
     private fun handleSyncOutcome(

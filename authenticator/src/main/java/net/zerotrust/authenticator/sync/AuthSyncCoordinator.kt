@@ -49,7 +49,8 @@ class AuthSyncCoordinator(
     sealed interface SyncActionOutcome {
         data class Completed(
             val message: String,
-            val accounts: List<TotpAccount>
+            val accounts: List<TotpAccount>,
+            val uploadFailed: Boolean = false
         ) : SyncActionOutcome
 
         data class RequiresConflictResolution(
@@ -135,6 +136,7 @@ class AuthSyncCoordinator(
         return try {
             val relay = relayProfiles.activeConnection().also { connection = it }
             val latestAccounts = storage.loadAccounts()
+            check(storage.hasUnlockedVault())
             val tombstones = storage.securityPrefs.getDeletedTombstones()
             val plainBytes = EncryptedBackupManager.serializeInnerSnapshot(latestAccounts, tombstones)
             try {
@@ -171,18 +173,7 @@ class AuthSyncCoordinator(
             }
             is VersionedBlindRelaySync.VersionListResult.Success -> {
                 if (listResult.versions.isEmpty()) {
-                    pushCurrentSnapshot().fold(
-                        onSuccess = { pushed ->
-                            val current = storage.loadAccounts()
-                            SyncActionOutcome.Completed(
-                                message = "已首次加密上传至云端（版本 #${pushed.seq}）",
-                                accounts = current
-                            )
-                        },
-                        onFailure = { err ->
-                            SyncActionOutcome.Failure(err.message ?: "首次云端同步失败")
-                        }
-                    )
+                    syncInitialSlot(storage, versionedSync)
                 } else {
                     pullVersionsAndPlan(
                         selectedVersions = listOf(listResult.versions.first()),
@@ -330,12 +321,13 @@ class AuthSyncCoordinator(
         }
         val mergeRes = storage.applyResolvedMerge(
             toAdd, toUpdate, toRestore, session.localAtPlan, session.remoteTombstones,
-            session.remoteDeletions.mapTo(hashSetOf()) { it.id }
+            session.remoteDeletions.mapTo(hashSetOf()) { it.id }, twoWaySync = session.pushMergedToCloudAfterApply
         )
+        var failed = false
         val syncNote = if (session.pushMergedToCloudAfterApply) {
             pushCurrentSnapshot().fold(
                 onSuccess = { pushed -> "，已回写云端版本 #${pushed.seq}" },
-                onFailure = { err -> "（本地已更新，但云端回写失败: ${err.message}）" }
+                onFailure = { err -> failed = true; "（本地已更新，但云端回写失败: ${err.message}）" }
             )
         } else {
             storage.securityPrefs.setLastCloudSyncMs(System.currentTimeMillis())
@@ -343,7 +335,7 @@ class AuthSyncCoordinator(
         }
         return SyncActionOutcome.Completed(
             message = "${session.sourceLabel}合并完成：新增 ${mergeRes.addedCount}，更新 ${mergeRes.updatedCount}，恢复 ${mergeRes.restoredCount}$syncNote",
-            accounts = storage.loadAccounts()
+            accounts = storage.loadAccounts(), uploadFailed = failed
         )
     }
 
@@ -353,12 +345,13 @@ class AuthSyncCoordinator(
         }
     }
 
-    private suspend fun planLocalAndFinishOrPrompt(
+    internal suspend fun planLocalAndFinishOrPrompt(
         candidates: List<TotpAccount>,
         remoteTombstones: Set<String>,
         sourceLabel: String,
         pushAfterAutoMerge: Boolean,
-        noticeMessage: String? = null
+        noticeMessage: String? = null,
+        migrateSlot: Boolean = false
     ): SyncActionOutcome {
         val localAccounts = storage.loadAccounts()
         val localTombstones = storage.securityPrefs.getDeletedTombstones()
@@ -385,8 +378,14 @@ class AuthSyncCoordinator(
             )
         }
 
-        val mergeRes = if (localPlan.toAdd.isNotEmpty() || mergedTombstones != localTombstones) {
-            storage.applyResolvedMerge(localPlan.toAdd, emptyList(), emptyList(), localAccounts, normalizedRemote)
+        val order = if (pushAfterAutoMerge && PullMergePlanner.newerOrder(candidates, localAccounts).isNotEmpty()) {
+            candidates
+        } else emptyList()
+        val mergeRes = if (localPlan.toAdd.isNotEmpty() || mergedTombstones != localTombstones || order.isNotEmpty()) {
+            storage.applyResolvedMerge(
+                localPlan.toAdd, emptyList(), emptyList(), localAccounts, normalizedRemote,
+                twoWaySync = pushAfterAutoMerge, remoteOrder = order
+            )
         } else {
             AccountStorage.ResolvedMergeResult(0, 0, 0)
         }
@@ -394,10 +393,11 @@ class AuthSyncCoordinator(
 
         val needsUpload = PullMergePlanner.needsUpload(refreshed, candidates) ||
             normalizedRemote != storage.securityPrefs.getDeletedTombstones()
-        val pushedNote = if (pushAfterAutoMerge && needsUpload) {
+        var failed = false
+        val pushedNote = if (pushAfterAutoMerge && (needsUpload || migrateSlot)) {
             pushCurrentSnapshot().fold(
                 onSuccess = { pushed -> "，并同步新版本 #${pushed.seq}" },
-                onFailure = { err -> "（云端回写失败: ${err.message}）" }
+                onFailure = { err -> failed = true; "（云端回写失败: ${err.message}）" }
             )
         } else {
             storage.securityPrefs.setLastCloudSyncMs(System.currentTimeMillis())
@@ -406,7 +406,7 @@ class AuthSyncCoordinator(
 
         return SyncActionOutcome.Completed(
             message = "${sourceLabel}合并完成：新增 ${mergeRes.addedCount}，跳过 ${localPlan.skippedIdentical.size} 个相同账号$pushedNote",
-            accounts = storage.loadAccounts()
+            accounts = storage.loadAccounts(), uploadFailed = failed
         )
     }
 }

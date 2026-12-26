@@ -62,6 +62,8 @@ fun SyncBackupCenterScreen(
     summary: SyncStatusSummary,
     syncKeyStore: SyncKeyStore,
     emergencyKit: EmergencyKitExport,
+    autoSync: net.zerotrust.sync.AutoSyncStatus,
+    onAutoSyncChange: (net.zerotrust.sync.AutoSyncPolicy) -> Unit,
     hasPinFallback: Boolean = false,
     pinAttemptLimiter: PinAttemptLimiter? = null,
     onVerifyFallbackPin: (suspend (CharArray) -> Boolean)? = null,
@@ -155,6 +157,8 @@ fun SyncBackupCenterScreen(
                 onOpenVersionHistory = onOpenVersionHistory,
                 onRequestUndoLastSync = { showUndoConfirm = true }
             )
+
+            AutoSyncPolicySection(autoSync, summary.isSyncing, onAutoSyncChange, ::requireReAuth)
 
             SectionCard(
                 title = "离线备份与物理冷备",

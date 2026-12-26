@@ -351,4 +351,39 @@ class RelayApiClientTest {
             assertEquals(3L, (push3 as VersionedBlindRelaySync.VersionPushResult.Success).seq)
         }
     }
+
+    @Test
+    fun firstSyncOnlyTreatsConfirmedNewVaultAsEmpty() = runBlocking {
+        for (ns in SyncNamespace.entries) {
+            val key = java.util.UUID.randomUUID().toString().toCharArray()
+            val payload = "{}".toByteArray()
+            try {
+                val store = RollbackStateStore(RollbackStateStore.InMemoryStorage())
+                val engine = VersionedBlindRelaySync(ns, store, { it.decodeToString() })
+                val packet = ZeroTrustEnvelopeV3.seal(payload, key, ns, seq = 5, kdfParams = fastKdf)
+                val body = JSONObject().put("packet", JSONObject(packet)).toString().toByteArray()
+                val reads = AtomicInteger()
+                LoopbackRelayTestServer { req ->
+                    assertTrue(req.path.endsWith("/pull"))
+                    when (reads.incrementAndGet()) {
+                        1 -> TestServerResponse.Fixed(status = 404)
+                        2 -> TestServerResponse.Fixed(status = 503)
+                        3 -> TestServerResponse.Fixed(status = 200, body = body)
+                        else -> TestServerResponse.Fixed(status = 404)
+                    }
+                }.use { server ->
+                    RelayConnection("http://localhost:${server.port}/api/sync", null).use { relay ->
+                        assertEquals(null, engine.initialSnapshot(relay, key))
+                        assertTrue(runCatching { engine.initialSnapshot(relay, key) }.isFailure)
+                        assertEquals("{}", engine.initialSnapshot(relay, key))
+                        assertTrue(runCatching { engine.initialSnapshot(relay, key) }.isFailure)
+                        assertEquals(3, reads.get())
+                    }
+                }
+            } finally {
+                key.fill('\u0000')
+                payload.fill(0)
+            }
+        }
+    }
 }

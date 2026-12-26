@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.ViewAgenda
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -71,6 +70,7 @@ fun KeepFloatingSearchBar(
     selectedLabel: String?,
     isGridView: Boolean,
     isSyncing: Boolean,
+    autoSync: net.zerotrust.sync.AutoSyncStatus,
     onOpenDrawer: () -> Unit,
     onToggleGridView: () -> Unit,
     onSyncNow: () -> Unit,
@@ -178,13 +178,7 @@ fun KeepFloatingSearchBar(
                             onLongClick = onLockNow
                         )
                 ) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(
-                            color = palette.primary,
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
+                    net.zerotrust.ui.sync.SyncHubBadge(autoSync, isSyncing) {
                         Icon(
                             imageVector = Icons.Rounded.Shield,
                             contentDescription = "同步与安全枢纽",

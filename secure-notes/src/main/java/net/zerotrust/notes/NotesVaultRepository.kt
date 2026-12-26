@@ -93,6 +93,8 @@ class NotesVaultRepository internal constructor(
     )
 
     val mutationMutex = Mutex()
+    @Volatile internal var onMutation: () -> Unit = {}
+    @Volatile internal var editingNoteId: () -> String? = { null }
     val vaultErrorFlow: StateFlow<String?> = diskStore.vaultErrorFlow
 
     fun getLastVaultError(): String? = diskStore.lastCorruptError ?: diskStore.lastDiskWriteError
@@ -200,11 +202,14 @@ class NotesVaultRepository internal constructor(
         }
     }
 
-    suspend fun saveNotes(notes: List<SecureNote>, deleted: Set<String>? = null) = withContext(Dispatchers.IO) {
+    suspend fun saveNotes(
+        notes: List<SecureNote>, deleted: Set<String>? = null, twoWaySync: Boolean = false
+    ) = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             if (diskStore.isVaultLocked) return@withLock
             if (diskStore.lastCorruptError != null && notes.isEmpty()) return@withLock
             diskStore.commitListLocked(notes, deleted ?: preferences.getDeletedNoteIds())
+            if (!twoWaySync && getLastVaultError() == null && !isLocked()) onMutation()
         }
     }
 
@@ -222,6 +227,7 @@ class NotesVaultRepository internal constructor(
             }
             preferences.setStrongBiometricEnabled(false, null)
             preferences.mergeDeletedNoteIds(tombstones)
+            onMutation()
             synchronized(diskStore.cacheLock) {
                 check(!diskStore.isVaultLocked) { "金库已锁定" }
                 diskStore.sessionStrongDek?.close()
@@ -264,7 +270,7 @@ class NotesVaultRepository internal constructor(
         diskStore.ioMutex.withLock { diskStore.savePreOpSnapshotLocked() }
     }
 
-    suspend fun restorePreOpSnapshot(): Result<Int> = diskStore.restorePreOpSnapshot()
+    suspend fun restorePreOpSnapshot(): Result<Int> = diskStore.restorePreOpSnapshot().onSuccess { onMutation() }
 
     suspend fun clearVaultErrorAndReset() = diskStore.clearVaultErrorAndReset()
 

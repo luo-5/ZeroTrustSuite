@@ -358,4 +358,30 @@ class NotesVaultMigrationAndLockTest {
         }
         Unit
     }
+
+    @Test
+    fun dirtyCallbackOnlyForSuccessfulLocalChangesAndUndo() = runBlocking {
+        val dir = Files.createTempDirectory("dirty-notes").toFile()
+        try {
+            val repo = createRepo(dir)
+            var count = 0
+            repo.onMutation = { count++ }
+            repo.loadNotes()
+            assertEquals(0, count)
+            val first = SecureNote(id = "1", title = "one", content = "draft")
+            repo.saveNotes(listOf(first))
+            assertEquals(1, count)
+            repo.savePreOpSnapshot().getOrThrow()
+            repo.saveNotes(listOf(first.copy(content = "accepted")), twoWaySync = true)
+            assertEquals(1, count)
+            repo.restorePreOpSnapshot().getOrThrow()
+            assertEquals(2, count)
+            assertEquals(listOf(first), repo.loadNotes())
+            repo.lockVault()
+            repo.saveNotes(emptyList())
+            assertEquals(2, count)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

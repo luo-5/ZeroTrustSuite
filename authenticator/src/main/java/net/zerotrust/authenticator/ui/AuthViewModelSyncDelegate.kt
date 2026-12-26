@@ -1,7 +1,14 @@
 package net.zerotrust.authenticator.ui
 
 import java.io.InputStream
+import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import net.zerotrust.sync.AutoSyncResult
+import net.zerotrust.sync.sessionAutoSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.zerotrust.authenticator.migration.MigrationDocument
@@ -16,6 +23,7 @@ import net.zerotrust.sync.RelayApiClient
 import net.zerotrust.sync.VersionedBlindRelaySync
 
 internal class AuthViewModelSyncDelegate(
+    context: Context,
     private val scope: CoroutineScope,
     private val storage: AccountStorage,
     private val syncCoordinator: AuthSyncCoordinator,
@@ -26,6 +34,49 @@ internal class AuthViewModelSyncDelegate(
     private val operation = SyncOperation(scope) {
         val message = "操作未完成，请检查金库、密钥和本地存储后重试"
         uiState.update { it.withSyncBusy(false, message, isError = true).copy(snackbarMessage = message) }
+    }
+
+    val autoSync = sessionAutoSync(
+        context, scope,
+        ready = uiState.map { state ->
+            state.isInitialized && !state.isLocked && state.vaultError == null && state.activeSheet == AuthSheet.None &&
+                (state.route == AuthRoute.Home || state.route == AuthRoute.Trash || state.route == AuthRoute.SyncCenter)
+        },
+        unlocked = { !uiState.value.isLocked && storage.hasUnlockedVault() },
+        attempt = ::syncQuietly
+    )
+
+    init {
+        storage.observeMutations(autoSync::markLocalChange)
+        scope.launch { autoSync.status.collect { value -> uiState.update { it.copy(autoSync = value) } } }
+    }
+
+    private fun classify(outcome: AuthSyncCoordinator.SyncActionOutcome): AutoSyncResult = when (outcome) {
+        is AuthSyncCoordinator.SyncActionOutcome.Completed ->
+            if (outcome.uploadFailed) AutoSyncResult.UPLOAD_FAILED else AutoSyncResult.SYNCED
+        is AuthSyncCoordinator.SyncActionOutcome.Failure -> AutoSyncResult.FAILED
+        else -> AutoSyncResult.REVIEW
+    }
+
+    private suspend fun syncQuietly(): AutoSyncResult = operation.runAutomatic {
+        if (uiState.value.isSyncing) return@runAutomatic AutoSyncResult.BUSY
+        val gen = sessionGuard.current()
+        uiState.update { it.withSyncBusy(true, "正在自动同步…") }
+        try {
+            val outcome = syncCoordinator.syncNow()
+            currentCoroutineContext().ensureActive()
+            if (outcome is AuthSyncCoordinator.SyncActionOutcome.Completed && sessionGuard.isActive(gen, storage::isLocked)) {
+                val accounts = storage.loadAccounts()
+                if (sessionGuard.isActive(gen, storage::isLocked)) {
+                    uiState.update { withSnapshotMeta(it.copy(accounts = accounts)) }
+                }
+            }
+            classify(outcome)
+        } finally {
+            if (sessionGuard.isActive(gen, storage::isLocked)) {
+                uiState.update { if (it.syncStatusMessage == "正在自动同步…") it.withSyncBusy(false, null) else it }
+            }
+        }
     }
 
     fun cancelPending() = operation.cancel()
@@ -54,7 +105,7 @@ internal class AuthViewModelSyncDelegate(
         val gen = sessionGuard.current()
         operation.launch {
             uiState.update { it.withSyncBusy(true, "正在与零知识盲中继同步...") }
-            val outcome = syncCoordinator.syncNow()
+            val outcome = autoSync.manualSync(syncCoordinator::syncNow, ::classify)
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
             handleSyncOutcome(outcome)
         }
@@ -207,7 +258,8 @@ internal class AuthViewModelSyncDelegate(
         val gen = sessionGuard.current()
         operation.launch {
             uiState.update { it.withSyncBusy(true, "正在保存安全快照并合并...") }
-            val outcome = syncCoordinator.applyResolvedMerge(session, toAdd, toUpdate, toRestore)
+            val apply = suspend { syncCoordinator.applyResolvedMerge(session, toAdd, toUpdate, toRestore) }
+            val outcome = if (session.pushMergedToCloudAfterApply) autoSync.manualSync(apply, ::classify) else apply()
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
             handleSyncOutcome(outcome, returnToHome = true)
         }
@@ -243,6 +295,7 @@ internal class AuthViewModelSyncDelegate(
 
     fun notifySyncKeyChanged() {
         resetSyncContext()
+        autoSync.contextChanged()
     }
 
     private fun handleSyncOutcome(

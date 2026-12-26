@@ -183,4 +183,51 @@ class AccountTrashAndTagsTest {
             bytes.fill(0)
         }
     }
+
+    @Test
+    fun pendingChangeTracksDurableEditsAndUndoWithoutSyncLoops() = runBlocking {
+        val store = AccountStorage(folder.newFolder(), backend, prefs)
+        var changes = 0
+        store.observeMutations { changes++ }
+        store.loadAccounts()
+        assertEquals(0, changes)
+        store.saveAccounts(listOf(account))
+        assertEquals(1, changes)
+        store.applyResolvedMerge(listOf(trashed), emptyList(), emptyList(), listOf(account), twoWaySync = true)
+        assertEquals(listOf(trashed), store.loadAccounts())
+        assertEquals(1, changes)
+        store.restorePreOpSnapshot().getOrThrow()
+        assertEquals(listOf(account), store.loadAccounts())
+        assertEquals(2, changes)
+        store.lockVault()
+        store.saveAccounts(emptyList())
+        assertEquals(2, changes)
+    }
+
+    @Test
+    fun newerPinCaseAndMoveReachOtherVaultWithoutUploadingStaleMetadata() = runBlocking {
+        val store = AccountStorage(folder.newFolder(), backend, prefs)
+        val changed = account.copy(isPinned = true, name = "User", updatedAt = now)
+        val planner = PullMergePlanner
+        assertTrue(planner.needsUpload(listOf(changed), listOf(account)))
+        assertTrue(planner.needsUpload(listOf(changed.copy(name = account.name)), listOf(account)))
+        assertTrue(planner.needsUpload(listOf(changed.copy(isPinned = false)), listOf(account)))
+        store.saveAccounts(listOf(changed))
+        val newer = changed.copy(isPinned = false, updatedAt = now + 1)
+        val edits = planner.planAgainstLocal(listOf(newer), listOf(changed), emptySet()).toAdd
+        store.applyResolvedMerge(edits, emptyList(), emptyList(), listOf(changed), twoWaySync = true)
+        assertEquals(listOf(newer), store.loadAccounts())
+        assertFalse(planner.needsUpload(store.loadAccounts(), listOf(newer)))
+        val other = account.copy(id = "second", name = "next", updatedAt = now - 1)
+        val original = listOf(account, other)
+        store.saveAccounts(original)
+        val moved = store.moveAccount(other.id, true)
+        assertEquals("second", moved.first().id)
+        assertTrue(planner.needsUpload(moved, original))
+        assertFalse(planner.needsUpload(original, moved))
+        store.saveAccounts(original)
+        store.applyResolvedMerge(emptyList(), emptyList(), emptyList(), original, twoWaySync = true, remoteOrder = moved)
+        assertEquals(moved, store.loadAccounts())
+        assertFalse(planner.needsUpload(store.loadAccounts(), moved))
+    }
 }

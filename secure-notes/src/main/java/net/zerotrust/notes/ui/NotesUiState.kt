@@ -72,6 +72,7 @@ data class NotesUiState(
     val canUndoLastSync: Boolean = false,
     val preOpSnapshotTimestampMs: Long? = null,
     val isSyncing: Boolean = false,
+    val autoSync: net.zerotrust.sync.AutoSyncStatus = net.zerotrust.sync.AutoSyncStatus(),
     val syncStatusMessage: String? = null,
     val isSyncError: Boolean = false,
     val serverUrl: String = NotesCloudSyncManager.DEFAULT_SERVER_URL,

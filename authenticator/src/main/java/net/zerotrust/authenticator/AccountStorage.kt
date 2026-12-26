@@ -90,6 +90,8 @@ class AccountStorage internal constructor(
 
     fun getLastVaultError(): String? = diskStore.lastCorruptError ?: diskStore.lastDiskWriteError
     fun isLocked(): Boolean = diskStore.isVaultLocked
+    fun hasUnlockedVault() = !isLocked() && diskStore.cachedAccounts != null && getLastVaultError() == null
+    internal fun observeMutations(callback: () -> Unit) { diskStore.onMutation = callback }
     fun hasPreOpSnapshot(): Boolean = diskStore.hasPreOpSnapshot()
     fun getPreOpSnapshotTimestamp(): Long? = diskStore.getPreOpSnapshotTimestamp()
     fun evictMemoryCache() = diskStore.evictMemoryCache()
@@ -212,6 +214,7 @@ class AccountStorage internal constructor(
             }
             securityPrefs.setStrongBiometricEnabled(false, null)
             securityPrefs.setDeletedTombstones(tombstones)
+            diskStore.onMutation()
             TotpGenerator.clearCache()
             synchronized(diskStore.cacheLock) {
                 check(!diskStore.isVaultLocked) { "金库已锁定" }
@@ -293,7 +296,8 @@ class AccountStorage internal constructor(
             if (targetIdx !in list.indices || list[idx].isPinned != list[targetIdx].isPinned) return@withLock list
             val tmp = list[idx]
             list[idx] = list[targetIdx]
-            list[targetIdx] = tmp
+            val latest = list.maxOf { it.updatedAt }.coerceAtMost(Long.MAX_VALUE - 1)
+            list[targetIdx] = tmp.copy(updatedAt = maxOf(System.currentTimeMillis(), latest + 1))
             diskStore.commitListLocked(list)
         }
     }
@@ -369,11 +373,14 @@ class AccountStorage internal constructor(
         toRestore: List<TotpAccount>,
         expectedLocal: List<TotpAccount>? = null,
         remoteTombstones: Set<String> = emptySet(),
-        confirmedDeletedIds: Set<String> = emptySet()
+        confirmedDeletedIds: Set<String> = emptySet(),
+        twoWaySync: Boolean = false,
+        remoteOrder: List<TotpAccount> = emptyList()
     ): ResolvedMergeResult = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             diskStore.commitMerge(
-                securityPrefs, toAdd, toUpdate, toRestore, expectedLocal, remoteTombstones, confirmedDeletedIds
+                securityPrefs, toAdd, toUpdate, toRestore, expectedLocal, remoteTombstones, confirmedDeletedIds,
+                twoWaySync, remoteOrder
             )
         }
     }

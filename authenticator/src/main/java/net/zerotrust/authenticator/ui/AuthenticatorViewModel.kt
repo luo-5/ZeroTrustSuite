@@ -41,6 +41,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     ) { !storage.isLocked() && !uiState.value.isLocked && uiState.value.route == AuthRoute.SyncCenter }
 
     private val syncDelegate = AuthViewModelSyncDelegate(
+        context = application,
         scope = viewModelScope,
         storage = storage,
         syncCoordinator = syncCoordinator,
@@ -125,6 +126,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun onAppBackgrounded(isChangingConfigurations: Boolean) {
+        syncDelegate.autoSync.foreground(false)
         if (!_uiState.value.startupLockEnabled) return
         autoLockController.onBackgrounded(isChangingConfigurations)
         if (!isChangingConfigurations && autoLockController.timeoutOption == LockTimeoutOption.IMMEDIATE) {
@@ -133,8 +135,10 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun onAppForegrounded(isChangingConfigurations: Boolean) {
-        if (!_uiState.value.startupLockEnabled) return
-        autoLockController.onForegrounded(isChangingConfigurations) { lockVaultNow() }
+        if (_uiState.value.startupLockEnabled) {
+            autoLockController.onForegrounded(isChangingConfigurations) { lockVaultNow() }
+        }
+        syncDelegate.autoSync.foreground(true)
     }
 
     internal val files = AuthDocumentTransfer(
@@ -143,6 +147,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     )
 
     override fun onCleared() {
+        syncDelegate.autoSync.close()
         lockVaultNow()
         super.onCleared()
     }
@@ -160,6 +165,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         }
         tempRevealJob?.cancel()
         sessionGuard.invalidateOnLock()
+        syncDelegate.autoSync.sessionReady(false)
         syncDelegate.cancelPending()
         files.clear()
         emergencyKit.clear()
@@ -175,6 +181,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     ) {
         tempRevealJob?.cancel()
         sessionGuard.invalidateOnLock()
+        syncDelegate.autoSync.sessionReady(false)
         syncDelegate.cancelPending()
         files.clear()
         emergencyKit.clear()
@@ -385,6 +392,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         syncDelegate.applyResolvedMergePlan(toAdd, toUpdate, toRestore)
     fun cancelConflictResolution() = _uiState.update { it.copy(pendingMergeSession = null, route = AuthRoute.Home) }
     fun undoLastSync() = syncDelegate.undoLastSync()
+    fun setAutoSync(policy: net.zerotrust.sync.AutoSyncPolicy) = syncDelegate.autoSync.setPolicy(policy)
     fun notifySyncKeyChanged() {
         emergencyKit.clear()
         syncDelegate.notifySyncKeyChanged()

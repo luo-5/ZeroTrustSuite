@@ -22,7 +22,7 @@ data class RelayProbeResult(
 internal object RelayHealthProbe {
     private val version = Regex("""[0-9]{1,4}(?:\.[0-9]{1,4}){0,2}""")
 
-    fun check(baseUrl: String, namespace: SyncNamespace, key: CharArray?, timeoutMs: Int): RelayProbeResult {
+    suspend fun check(baseUrl: String, namespace: SyncNamespace, key: CharArray?, timeoutMs: Int): RelayProbeResult {
         val start = System.nanoTime()
         var tls = false
         var pinned = false

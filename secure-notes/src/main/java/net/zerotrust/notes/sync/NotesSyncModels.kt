@@ -14,7 +14,8 @@ sealed interface NotesSyncActionOutcome {
     data class Completed(
         val message: String,
         val notes: List<SecureNote>,
-        val conflictedCount: Int = 0
+        val conflictedCount: Int = 0,
+        val uploadFailed: Boolean = false
     ) : NotesSyncActionOutcome
 
     data class RequiresDeletedNotesRecovery(

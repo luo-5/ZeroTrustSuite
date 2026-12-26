@@ -9,7 +9,6 @@ import net.zerotrust.notes.NotesCloudSyncManager
 import net.zerotrust.notes.NotesVaultRepository
 import net.zerotrust.notes.SecureNote
 import net.zerotrust.notes.SyncManager
-import net.zerotrust.sync.LegacyEnvelopeDecoder
 import net.zerotrust.notes.NotesPreferences
 import net.zerotrust.sync.RelayConnection
 import net.zerotrust.sync.RelayProfileStore
@@ -101,62 +100,37 @@ class NotesSyncCoordinator(
 
     private suspend fun probeLegacySlotOrPushFirst(): NotesSyncActionOutcome {
         val keyChars = keyManager.getFixedKeyChars()
-        var connection: RelayConnection? = null
-        return try {
-            val relay = relayProfiles.activeConnection().also { connection = it }
-            when (
-                val legacyPull = RelayApiClient.pullPacket(
-                    serverBaseUrl = relay.baseUrl,
-                    namespace = SyncNamespace.SECURE_NOTES,
-                    syncKeyChars = keyChars,
-                    relayAdmissionKey = relay.admissionKey
-                )
-            ) {
-                is RelayApiClient.PullOutcome.EmptyVault -> {
-                    val snapshotToPush = repo.mutationMutex.withLock {
-                        repo.loadNotes().filterNot { LegacyDemoCleaner.isBuiltInDemoNote(it) }
-                    }
-                    pushSnapshotToCloud(snapshotToPush).fold(
-                        onSuccess = { pushed ->
-                            repo.mutationMutex.withLock {
-                                repo.saveSyncBaselineHashes(snapshotToPush)
-                                NotesSyncActionOutcome.Completed(
-                                    message = "已首次加密上传至云端（版本 #${pushed.seq}）",
-                                    notes = repo.loadNotes()
-                                )
-                            }
-                        },
-                        onFailure = { err -> NotesSyncActionOutcome.Failure(err.message ?: "首次云端同步失败") }
-                    )
-                }
-                is RelayApiClient.PullOutcome.Failure -> {
-                    NotesSyncActionOutcome.Failure("探测旧版云端空间失败，已中止推送: ${legacyPull.error.message}")
-                }
-                is RelayApiClient.PullOutcome.Success -> {
-                    val unpacked = try {
-                        LegacyEnvelopeDecoder.decode(
-                            rawJsonOrArmored = legacyPull.packetJson,
-                            syncKeyChars = keyChars,
-                            expectedNamespace = SyncNamespace.SECURE_NOTES
-                        ).use { decoded -> SyncManager.parseInnerVaultPayload(decoded.plainJsonBytes) }
-                    } catch (e: Exception) {
-                        return NotesSyncActionOutcome.Failure("云端密文解密失败（请检查多端同步密钥是否一致）: ${e.message}")
-                    }
-                    commitRemoteMerge(
-                        remoteNotes = unpacked.notes,
-                        remoteDeletedIds = unpacked.deletedIds,
-                        sourceLabel = "云端迁移快照",
-                        selectedVersionCount = 1,
-                        offerDeletedRecovery = false,
-                        pushAfterMerge = true,
-                        noticeMessage = null
-                    )
-                }
-            }
+        val unpacked = try {
+            relayProfiles.activeConnection().use { versionedSync.initialSnapshot(it, keyChars) }
         } finally {
-            Arrays.fill(keyChars, '\u0000')
-            connection?.close()
+            keyChars.fill('\u0000')
         }
+        if (unpacked != null) {
+            return commitRemoteMerge(
+                remoteNotes = unpacked.notes,
+                remoteDeletedIds = unpacked.deletedIds,
+                sourceLabel = "云端迁移快照",
+                selectedVersionCount = 1,
+                offerDeletedRecovery = false,
+                pushAfterMerge = true,
+                noticeMessage = null
+            )
+        }
+        val snapshotToPush = repo.mutationMutex.withLock {
+            repo.loadNotes().filterNot { LegacyDemoCleaner.isBuiltInDemoNote(it) }
+        }
+        return pushSnapshotToCloud(snapshotToPush).fold(
+            onSuccess = { pushed ->
+                repo.mutationMutex.withLock {
+                    repo.saveSyncBaselineHashes(snapshotToPush)
+                    NotesSyncActionOutcome.Completed(
+                        message = "已首次加密上传至云端（版本 #${pushed.seq}）",
+                        notes = repo.loadNotes()
+                    )
+                }
+            },
+            onFailure = { err -> NotesSyncActionOutcome.Failure(err.message ?: "首次云端同步失败") }
+        )
     }
 
     private val history = NotesHistory(repo, keyManager, relayProfiles, versionedSync)
@@ -230,6 +204,7 @@ class NotesSyncCoordinator(
                 noticeMessage = noticeMessage
             )
             is NotesBackupImportProcessor.MergeCommitStage.Merged -> {
+                var failed = false
                 val pushSuffix = if (pushAfterMerge) {
                     pushSnapshotToCloud(mergeCommit.plan.mergedNotes, mergeCommit.allDeleted).fold(
                         onSuccess = { pushed ->
@@ -238,7 +213,7 @@ class NotesSyncCoordinator(
                             }
                             "，已同步新版本 #${pushed.seq}"
                         },
-                        onFailure = { err -> "（本地已安全合并，但云端回写失败: ${err.message}）" }
+                        onFailure = { err -> failed = true; "（本地已安全合并，但云端回写失败: ${err.message}）" }
                     )
                 } else ""
 
@@ -252,7 +227,8 @@ class NotesSyncCoordinator(
                 NotesSyncActionOutcome.Completed(
                     message = finalMsg,
                     notes = finalNotes,
-                    conflictedCount = mergeCommit.plan.conflictedCount
+                    conflictedCount = mergeCommit.plan.conflictedCount,
+                    uploadFailed = failed
                 )
             }
         }
@@ -318,6 +294,7 @@ class NotesSyncCoordinator(
         notes: List<SecureNote>,
         deletedIds: Set<String> = repo.getDeletedNoteIds()
     ): Result<VersionedBlindRelaySync.VersionPushResult.Success> {
+        check(!repo.isLocked() && repo.getLastVaultError() == null)
         val keyChars = keyManager.getFixedKeyChars()
         var connection: RelayConnection? = null
         return try {

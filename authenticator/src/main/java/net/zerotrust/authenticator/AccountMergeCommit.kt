@@ -11,7 +11,9 @@ internal fun AccountVaultDiskStore.commitMerge(
     toRestore: List<TotpAccount>,
     expectedLocal: List<TotpAccount>?,
     remoteTombstones: Set<String>,
-    confirmedDeletedIds: Set<String>
+    confirmedDeletedIds: Set<String>,
+    twoWaySync: Boolean,
+    remoteOrder: List<TotpAccount>
 ): AccountStorage.ResolvedMergeResult {
     check(!isVaultLocked)
     val list = loadOrCachedMutable()
@@ -38,8 +40,9 @@ internal fun AccountVaultDiskStore.commitMerge(
             val existing = list[idx]
             revived.add(existing)
             val stamp = if (PullMergePlanner.isSameValue(existing, acc)) acc.updatedAt else now
+            val pinned = if (twoWaySync) acc.isPinned else acc.isPinned || existing.isPinned
             list[idx] = acc.withCounterFloor(existing).copy(
-                id = existing.id, isPinned = acc.isPinned || existing.isPinned, updatedAt = stamp
+                id = existing.id, isPinned = pinned, updatedAt = stamp
             )
             updated++
         } else {
@@ -52,8 +55,14 @@ internal fun AccountVaultDiskStore.commitMerge(
     toAdd.forEach { upsert(it, isRestore = false) }
     toUpdate.forEach { upsert(it, isRestore = false) }
 
+    if (twoWaySync && remoteOrder.isNotEmpty()) {
+        val rank = remoteOrder.mapIndexed { i, row -> row.id to i }.toMap()
+        val stamps = remoteOrder.associate { it.id to it.updatedAt }
+        list.sortBy { rank[it.id] ?: Int.MAX_VALUE }
+        list.replaceAll { it.copy(updatedAt = maxOf(it.updatedAt, stamps[it.id] ?: 0L)) }
+    }
     TotpGenerator.clearCache()
-    val saved = commitListLocked(list)
+    val saved = commitListLocked(list, local = !twoWaySync)
     check(!isVaultLocked && lastDiskWriteError == null && lastCorruptError == null) { "合并未写入金库" }
     securityPrefs.mergeDeletedTombstones(remoteTombstones)
     removed.forEach(securityPrefs::recordDeletedAccount)

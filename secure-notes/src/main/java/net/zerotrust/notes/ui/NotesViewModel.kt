@@ -42,6 +42,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     ) { !repo.isLocked() && !uiState.value.isLocked && uiState.value.route == NotesRoute.SyncCenter }
 
     private val syncDelegate = NotesSyncDelegate(
+        context = application,
         scope = viewModelScope,
         repo = repo,
         syncCoordinator = syncCoordinator,
@@ -58,6 +59,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         sessionGuard = sessionGuard,
         syncDelegate = syncDelegate,
         onLock = {
+            syncDelegate.autoSync.sessionReady(false)
             net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
             activeDirtyDraft = null
             clearPendingExportStates()
@@ -82,6 +84,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        syncDelegate.autoSync.close()
         emergencyKit.clear()
         pendingExports.clearAll()
         activeDirtyDraft = null
@@ -317,16 +320,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         return next
     }
 
-    fun onAppBackgrounded(isChangingConfigurations: Boolean) = securityDelegate.onAppBackgrounded(
-        isChangingConfigurations = isChangingConfigurations,
-        activeDirtyDraft = activeDirtyDraft,
-        flushDirtyDraft = { dirty -> commitEditorChanges(dirty, hasUnsavedChanges = true, closeEditor = false) },
-    )
+    fun onAppBackgrounded(isChangingConfigurations: Boolean) {
+        syncDelegate.autoSync.foreground(false)
+        securityDelegate.onAppBackgrounded(isChangingConfigurations, activeDirtyDraft) { dirty ->
+            commitEditorChanges(dirty, hasUnsavedChanges = true, closeEditor = false)
+        }
+    }
 
-    fun onAppForegrounded(isChangingConfigurations: Boolean) = securityDelegate.onAppForegrounded(
-        isChangingConfigurations = isChangingConfigurations,
-        activeDirtyDraft = activeDirtyDraft,
-    )
+    fun onAppForegrounded(isChangingConfigurations: Boolean) {
+        securityDelegate.onAppForegrounded(isChangingConfigurations, activeDirtyDraft)
+        syncDelegate.autoSync.foreground(true)
+    }
 
     fun lockVaultNow(isManualTrigger: Boolean = false) {
         securityDelegate.lockVaultNow(
@@ -380,6 +384,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun submitImportPassphrase(rawEnvelopeText: String, passphraseChars: CharArray) =
         syncDelegate.submitImportPassphrase(rawEnvelopeText, passphraseChars)
     fun undoLastSync() = syncDelegate.undoLastSync()
+    fun setAutoSync(policy: net.zerotrust.sync.AutoSyncPolicy) = syncDelegate.autoSync.setPolicy(policy)
     fun notifySyncKeyChanged() {
         emergencyKit.clear()
         syncDelegate.notifySyncKeyChanged()

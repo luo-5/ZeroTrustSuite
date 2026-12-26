@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 
 /** Main-thread owner of the single sync/import operation for an unlocked vault. */
@@ -25,6 +26,17 @@ class SyncOperation(private val scope: CoroutineScope, private val onFailure: ()
         }
         active = job
         return job.start()
+    }
+
+    suspend fun runAutomatic(block: suspend () -> AutoSyncResult): AutoSyncResult {
+        if (active?.isActive == true) return AutoSyncResult.BUSY
+        val job = currentCoroutineContext()[Job]
+        active = job
+        return try {
+            block()
+        } finally {
+            if (active === job) active = null
+        }
     }
 
     fun cancel() {

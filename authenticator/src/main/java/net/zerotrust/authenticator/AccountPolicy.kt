@@ -44,9 +44,9 @@ object AccountPolicy {
             else -> a
         }
         val tags = if (a.tags == b.tags) a.tags else normalizeTags((a.tags + b.tags).sorted())
-        return winner.copy(tags = tags)
+        return winner.copy(tags = tags, isPinned = a.isPinned || b.isPinned)
     }
 
     fun sameMetadata(a: TotpAccount, b: TotpAccount): Boolean =
-        a.tags == b.tags && a.isTrashed == b.isTrashed && a.trashedAt == b.trashedAt
+        a.tags == b.tags && a.isPinned == b.isPinned && a.isTrashed == b.isTrashed && a.trashedAt == b.trashedAt
 }

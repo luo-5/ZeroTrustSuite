@@ -237,6 +237,7 @@ fun KeepMainBoardScreen(
                         selectedLabel = uiState.selectedLabelFilter,
                         isGridView = uiState.isGridView,
                         isSyncing = uiState.isSyncing,
+                        autoSync = uiState.autoSync,
                         onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                         onToggleGridView = viewModel::toggleGridView,
                         onSyncNow = viewModel::syncNow,

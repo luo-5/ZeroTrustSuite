@@ -227,7 +227,7 @@ object PullMergePlanner {
                     toAdd.add(existingLocal.copy(
                         name = if (rename) merged.name else existingLocal.name,
                         issuer = if (rename) merged.issuer else existingLocal.issuer,
-                        tags = merged.tags, isTrashed = merged.isTrashed, trashedAt = merged.trashedAt,
+                        isPinned = merged.isPinned, tags = merged.tags, isTrashed = merged.isTrashed, trashedAt = merged.trashedAt,
                         counter = merged.counter, updatedAt = merged.updatedAt
                     ))
                 } else {
@@ -274,11 +274,24 @@ object PullMergePlanner {
         }
     }
 
+    /** Only use a peer order for the same stable IDs or when all local rows also exist there. */
+    fun newerOrder(source: List<TotpAccount>, target: List<TotpAccount>): List<String> {
+        if (source.isEmpty()) return emptyList()
+        val ids = source.map { it.id }
+        if (ids == target.map { it.id } || !ids.toHashSet().containsAll(target.map { it.id })) return emptyList()
+        if (source.size == target.size && source.maxOf { it.updatedAt } <= target.maxOf { it.updatedAt }) {
+            return emptyList()
+        }
+        return ids
+    }
+
     fun needsUpload(local: List<TotpAccount>, remote: List<TotpAccount>): Boolean {
+        if (local.size != remote.size || newerOrder(local, remote).isNotEmpty()) return true
         val remoteByIdentity = remote.associateBy(AccountIdentityKey::fromAccount)
         return local.any { account ->
             val peer = remoteByIdentity[AccountIdentityKey.fromAccount(account)]
             peer == null || !isSameValue(account, peer) || !AccountPolicy.sameMetadata(account, peer) ||
+                (account.id == peer.id && (account.name != peer.name || account.issuer != peer.issuer)) ||
                 (account.otpType == OtpType.HOTP && account.counter > peer.counter)
         }
     }
