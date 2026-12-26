@@ -36,6 +36,7 @@ __pycache__/
 *.so
 .env
 venv/
+.venv/
 env/
 server/vaults/
 server/vaults_backup/

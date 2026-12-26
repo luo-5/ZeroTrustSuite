@@ -72,7 +72,7 @@ jobs:
           PY
 
   server-tests:
-    name: Blind Relay Server Tests
+    name: Blind Relay and Offline Recovery Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -81,6 +81,10 @@ jobs:
           python-version: "3.12"
       - name: Run Python server unit tests
         run: python3 -m unittest discover -s server -v
+      - name: Install offline recovery dependencies
+        run: python3 -m pip install -r tools/requirements.txt
+      - name: Check Android compatibility and loopback recovery
+        run: python3 -m unittest discover -s tools -v
 
   android-tests-and-release:
     name: Android Unit Tests & Release Build

@@ -1,0 +1,17 @@
+{
+  "magic": "ZT_ENVELOPE_V3",
+  "ciphertext": "Av6KKVW3/ByCSGhAF66H5A4dntZUMhzSytyI/2dWvMQg7PTOYgDtCrHcA/lAzxRdJTLJczOAwo0zx400fvkzYB1hPauqUFwNvAAOHDaeuV9fQuu9DLS0a9PSVgELegQ0ccRdxg0Dk4GySUONPiPVHdqPU/STwI6rPgq9SnsUmYwcVmern+qZqJDcb01lKd7qsAENrrNpAi9oSuMVLTmVRIqZ/eC1603V7ULl2LOUDz4WCAMe2m4+JhA4LL1mQgK0yySD5QNu0W/Mt5qCWEKQ7iyPHpoaFfrwf4ug0kP86Ma98ANRjggCXy2tqfmPqGXNi4rW/SGeB812ZDNB5TG8MekSfWQHqxPeR1RJPcaiyYBNOOWRBGozA9sW71ncq/OJHV5GkzcBLk8pLeB+k+1UIJIRaqWZ3Mf5CixThRk2n78R9hHQUgpgdIeo7P4IsMgyZuCeJhz+63I2U5R48Zqo89VUgt5999vcbrDi5BaG",
+  "salt": "z6eTaDLJnQvFHzbsz8+0oQ==",
+  "prevHash": "genesis",
+  "namespace": "secure-notes",
+  "kdf": {
+    "p": 1,
+    "t": 1,
+    "alg": "argon2id",
+    "m": 1024
+  },
+  "version": 3,
+  "deviceId": "fixture",
+  "seq": 1,
+  "timestamp": 1798309757147
+}

@@ -24,6 +24,14 @@ class ZeroTrustEnvelopeV3Test {
         val key = "ZT-TEST-V3-KEY-1234-5678".toCharArray()
         val plaintext = """{"accounts":[{"id":"a1","name":"alice"}]}""".toByteArray(Charsets.UTF_8)
         val prevHash = "a".repeat(64)
+        // Frozen JVM output for the same values, also consumed by tools/test_zt_recovery_cli.py.
+        val frozen = requireNotNull(javaClass.getResourceAsStream("/golden_auth_v3.json"))
+            .bufferedReader().use { it.readText() }
+        ZeroTrustEnvelopeV3.open(frozen, key, SyncNamespace.AUTHENTICATOR).use { sample ->
+            assertArrayEquals(plaintext, sample.plainBytes)
+            assertEquals(7L, sample.seq)
+            assertEquals(prevHash, sample.prevHash)
+        }
 
         val sealedJson = ZeroTrustEnvelopeV3.seal(
             plainBytes = plaintext,
