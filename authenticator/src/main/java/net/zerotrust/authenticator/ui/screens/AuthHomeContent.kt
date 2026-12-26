@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
@@ -84,6 +85,9 @@ import net.zerotrust.ui.theme.LocalZeroTrustColors
 fun AuthHomeContent(
     uiState: AuthUiState,
     filteredAccounts: List<TotpAccount>,
+    tags: List<String>,
+    selectedTag: String?,
+    onSelectTag: (String?) -> Unit,
     currentSecondsState: State<Long>,
     snackbarHostState: SnackbarHostState,
     onSearchActiveChange: (Boolean) -> Unit,
@@ -280,6 +284,14 @@ fun AuthHomeContent(
                                         onRequestExportBatchQr()
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("回收站") },
+                                    leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
+                                    onClick = {
+                                        showHubMenu = false
+                                        onNavigate(AuthRoute.Trash)
+                                    }
+                                )
                                 HorizontalDivider(color = colors.outlineVariant)
                                 DropdownMenuItem(
                                     text = { Text("立即锁定应用") },
@@ -332,12 +344,13 @@ fun AuthHomeContent(
                 )
             }
 
+            AccountTagStrip(tags, selectedTag, onSelectTag)
             if (filteredAccounts.isEmpty()) {
                 EmptyVaultPlaceholder(
                     icon = if (uiState.searchQuery.isNotEmpty()) Icons.Rounded.Search else Icons.Rounded.Lock,
                     title = if (uiState.searchQuery.isNotEmpty()) "未找到匹配账号" else "暂无动态验证码",
                     description = if (uiState.searchQuery.isNotEmpty()) {
-                        "请尝试其他服务商或账号关键字"
+                        "请尝试其他服务商、账号或标签关键字"
                     } else {
                         "点击右下角 + 号扫描二维码、从相册识别或手动输入密钥"
                     },

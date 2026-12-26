@@ -54,8 +54,9 @@ internal fun MountActiveAuthSheet(
             val idx = filteredAccounts.indexOfFirst { it.id == sheet.accountId }
             val account = filteredAccounts.getOrNull(idx)
             if (account != null) {
-                val canMoveUp = uiState.searchQuery.isBlank() && idx > 0 && filteredAccounts[idx - 1].isPinned == account.isPinned
-                val canMoveDown = uiState.searchQuery.isBlank() && idx < filteredAccounts.lastIndex && filteredAccounts[idx + 1].isPinned == account.isPinned
+                val unfiltered = uiState.searchQuery.isBlank() && filteredAccounts.size == uiState.accounts.count { !it.isTrashed }
+                val canMoveUp = unfiltered && idx > 0 && filteredAccounts[idx - 1].isPinned == account.isPinned
+                val canMoveDown = unfiltered && idx < filteredAccounts.lastIndex && filteredAccounts[idx + 1].isPinned == account.isPinned
                 AccountActionsBottomSheet(
                     account = account,
                     canMoveUp = canMoveUp,
@@ -83,7 +84,7 @@ internal fun MountActiveAuthSheet(
             onDismiss = viewModel::dismissSheet
         )
         AuthSheet.MigrationQrExport -> MigrationQrExportSheet(
-            accounts = uiState.accounts,
+            accounts = uiState.accounts.filterNot { it.isTrashed },
             onCopiedMessage = viewModel::postMessage,
             onDismiss = viewModel::dismissSheet
         )

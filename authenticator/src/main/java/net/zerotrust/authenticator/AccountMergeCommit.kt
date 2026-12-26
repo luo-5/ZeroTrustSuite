@@ -26,20 +26,24 @@ internal fun AccountVaultDiskStore.commitMerge(
     var updated = 0
     var restored = 0
 
-    fun upsert(acc: TotpAccount, isRestore: Boolean) {
+    fun upsert(source: TotpAccount, isRestore: Boolean) {
+        val now = System.currentTimeMillis()
+        val acc = if (isRestore) AccountPolicy.move(source, false, now) else source
         val idKey = PullMergePlanner.AccountIdentityKey.fromAccount(acc)
         val fp = acc.normalizedFingerprint()
         val idx = list.indexOfFirst {
             it.id == acc.id || it.normalizedFingerprint() == fp || PullMergePlanner.AccountIdentityKey.fromAccount(it) == idKey
         }
-        val now = System.currentTimeMillis()
         if (idx >= 0) {
             val existing = list[idx]
             revived.add(existing)
-            list[idx] = acc.withCounterFloor(existing).copy(id = existing.id, isPinned = acc.isPinned || existing.isPinned, updatedAt = now)
+            val stamp = if (PullMergePlanner.isSameValue(existing, acc)) acc.updatedAt else now
+            list[idx] = acc.withCounterFloor(existing).copy(
+                id = existing.id, isPinned = acc.isPinned || existing.isPinned, updatedAt = stamp
+            )
             updated++
         } else {
-            list.add(0, acc.copy(updatedAt = now))
+            list.add(0, acc)
             if (isRestore) restored++ else added++
         }
     }
@@ -49,10 +53,13 @@ internal fun AccountVaultDiskStore.commitMerge(
     toUpdate.forEach { upsert(it, isRestore = false) }
 
     TotpGenerator.clearCache()
-    commitListLocked(list)
+    val saved = commitListLocked(list)
     check(!isVaultLocked && lastDiskWriteError == null && lastCorruptError == null) { "合并未写入金库" }
     securityPrefs.mergeDeletedTombstones(remoteTombstones)
     removed.forEach(securityPrefs::recordDeletedAccount)
-    revived.forEach(securityPrefs::clearDeletedTombstone)
+    if (securityPrefs.getDeletedTombstones().isNotEmpty()) {
+        val live = saved.mapTo(hashSetOf()) { it.normalizedFingerprint() }
+        revived.filter { it.normalizedFingerprint() in live }.forEach(securityPrefs::clearDeletedTombstone)
+    }
     return AccountStorage.ResolvedMergeResult(addedCount = added, updatedCount = updated, restoredCount = restored)
 }

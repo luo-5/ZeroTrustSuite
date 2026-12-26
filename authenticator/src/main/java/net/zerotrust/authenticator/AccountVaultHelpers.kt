@@ -74,7 +74,7 @@ internal object AccountVaultHelpers {
             if (existing == null) {
                 map[fp] = acc
             } else {
-                val winner = if (acc.updatedAt > existing.updatedAt) acc else existing
+                val winner = AccountPolicy.mergeMetadata(existing, acc)
                 map[fp] = winner.withCounterFloor(acc).withCounterFloor(existing).copy(isPinned = acc.isPinned || existing.isPinned)
             }
         }
@@ -82,7 +82,7 @@ internal object AccountVaultHelpers {
     }
 
     fun sortAccounts(accounts: List<TotpAccount>): List<TotpAccount> =
-        accounts.sortedWith(compareByDescending<TotpAccount> { it.isPinned })
+        accounts.sortedWith(compareBy<TotpAccount> { it.isTrashed }.thenByDescending { it.isPinned })
 }
 
 internal class KeystoreVaultCipherBackend(

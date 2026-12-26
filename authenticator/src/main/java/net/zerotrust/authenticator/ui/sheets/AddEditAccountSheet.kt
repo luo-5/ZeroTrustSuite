@@ -60,6 +60,7 @@ fun AddOrEditAccountSheet(
 
     var issuer by remember(editingAccount) { mutableStateOf(editingAccount?.issuer ?: "") }
     var accountName by remember(editingAccount) { mutableStateOf(editingAccount?.name ?: "") }
+    var tagText by remember(editingAccount) { mutableStateOf(editingAccount?.tags?.joinToString("，").orEmpty()) }
     var secretKey by remember(editingAccount) { mutableStateOf("") }
     var showAdvanced by remember { mutableStateOf(false) }
 
@@ -102,6 +103,14 @@ fun AddOrEditAccountSheet(
                 value = accountName,
                 onValueChange = { accountName = it; errorMessage = null },
                 label = { Text("账号备注名 (例如 alice@example.com)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = tagText,
+                onValueChange = { tagText = it; errorMessage = null },
+                label = { Text("标签（可选，多个标签用逗号分隔）") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -227,10 +236,16 @@ fun AddOrEditAccountSheet(
                 }
                 Button(
                     onClick = {
+                        val tags = net.zerotrust.authenticator.AccountPolicy.parseTags(tagText)
+                        if (tags.any { it.length > 24 }) {
+                            errorMessage = "每个标签最多 24 个字符"
+                            return@Button
+                        }
                         if (editingAccount != null) {
                             onSave(
                                 editingAccount.copy(
                                     issuer = issuer.trim().ifBlank { "未命名服务" },
+                                    tags = tags,
                                     name = accountName.trim().ifBlank { "默认账号" },
                                     counter = if (editingAccount.otpType == OtpType.HOTP) {
                                         counterText.toLongOrNull()?.coerceAtLeast(0L) ?: editingAccount.counter
@@ -249,6 +264,7 @@ fun AddOrEditAccountSheet(
                                 onSave(
                                     parsed.copy(
                                         issuer = issuer.trim().ifBlank { parsed.issuer },
+                                        tags = tags,
                                         name = accountName.trim().ifBlank { parsed.name }
                                     )
                                 )
@@ -265,13 +281,13 @@ fun AddOrEditAccountSheet(
                             errorMessage = "密钥不能为空"
                             return@Button
                         }
-                        val validBytes = try {
-                            Base32Codec.decode(cleanSecret)
+                        val valid = try {
+                            net.zerotrust.crypto.SecureBytes.use(Base32Codec.decode(cleanSecret)) { it.isNotEmpty() }
                         } catch (_: Exception) {
                             errorMessage = "密钥格式不正确，请输入合法 Base32 字符"
                             return@Button
                         }
-                        if (validBytes.isEmpty()) {
+                        if (!valid) {
                             errorMessage = "密钥长度无效"
                             return@Button
                         }
@@ -281,6 +297,7 @@ fun AddOrEditAccountSheet(
                                 issuer = issuer.trim().ifBlank { "自定义" },
                                 name = accountName.trim().ifBlank { "默认账号" },
                                 secretKey = cleanSecret,
+                                tags = tags,
                                 digits = digits,
                                 period = period,
                                 algorithm = algorithm,

@@ -246,11 +246,15 @@ class AuthSecurityPreferences(
         return merged
     }
 
-    fun recordDeletedAccount(account: TotpAccount) {
+    fun recordDeletedAccount(account: TotpAccount) = recordDeletedAccounts(listOf(account))
+
+    fun recordDeletedAccounts(accounts: List<TotpAccount>) {
         val current = getDeletedTombstones().toMutableSet()
-        current.add(account.tombstoneIdHash())
-        current.add(account.tombstoneFingerprintHash())
-        current.add(account.tombstoneLegacyFingerprintHash())
+        for (account in accounts) {
+            current.add(account.tombstoneIdHash())
+            current.add(account.tombstoneFingerprintHash())
+            current.add(account.tombstoneLegacyFingerprintHash())
+        }
         metaBackend.putStringSet(KEY_DELETED_TOMBSTONES, current)
     }
 

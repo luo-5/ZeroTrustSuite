@@ -29,7 +29,7 @@ internal fun TokenTransferActions(
         style = MaterialTheme.typography.bodySmall, color = colors.textSecondary
     )
     TextButton(
-        enabled = !state.isSyncing && state.accounts.isNotEmpty(),
+        enabled = !state.isSyncing && state.accounts.any { !it.isTrashed },
         onClick = { confirm = true }
     ) { Text("导出标准 URI 列表 (.txt)") }
     if (confirm) {
@@ -40,7 +40,7 @@ internal fun TokenTransferActions(
                 Text("确认导出明文密钥")
             },
             text = {
-                Text("文件将包含 ${state.accounts.size} 个令牌的密钥。任何能读取文件的人都能生成验证码。请仅用于离线迁移，完成后删除文件。")
+                Text("文件将包含 ${state.accounts.count { !it.isTrashed }} 个令牌的密钥。任何能读取文件的人都能生成验证码。请仅用于离线迁移，完成后删除文件。")
             },
             confirmButton = {
                 TextButton(onClick = {

@@ -13,6 +13,7 @@ import net.zerotrust.ui.theme.ZeroTrustThemeMode
  */
 sealed interface AuthRoute {
     data object Home : AuthRoute
+    data object Trash : AuthRoute
     data object SyncCenter : AuthRoute
     data object VersionPicker : AuthRoute
     data object NfcWizard : AuthRoute
@@ -68,6 +69,7 @@ data class AuthUiState(
     val pendingIntentAccounts: List<TotpAccount> = emptyList(),
     val migrationPasswordFor: net.zerotrust.authenticator.migration.TokenFormat? = null,
     val migrationError: String? = null,
+    val undoTrashId: String? = null,
     val snackbarMessage: String? = null
 ) {
     fun navigateTo(target: AuthRoute): AuthUiState = copy(
@@ -99,6 +101,7 @@ data class AuthUiState(
         isSyncing = false,
         syncStatusMessage = null,
         isSyncError = false,
+        undoTrashId = null,
         snackbarMessage = null
     )
 

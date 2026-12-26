@@ -225,13 +225,13 @@ private fun AccountCodeAndCountdownRow(
 ) {
     val colors = LocalZeroTrustColors.current
 
-    val timeStep by remember(account.period, isHotp, account.counter) {
+    val timeStep by remember(account.period, isHotp, account.counter, currentSecondsState) {
         derivedStateOf {
             if (isHotp) account.counter else currentSecondsState.value / account.period.coerceAtLeast(1)
         }
     }
 
-    val remainingSeconds by remember(account.period, isHotp) {
+    val remainingSeconds by remember(account.period, isHotp, currentSecondsState) {
         derivedStateOf {
             if (isHotp) Int.MAX_VALUE else TotpGenerator.getRemainingSeconds(currentSecondsState.value, account.period)
         }
@@ -274,13 +274,28 @@ private fun AccountCodeAndCountdownRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = formattedCode,
-            style = TotpCodeDisplayStyle,
-            color = codeColor,
-            maxLines = 1,
-            softWrap = false
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = formattedCode,
+                style = TotpCodeDisplayStyle,
+                color = codeColor,
+                maxLines = 1,
+                softWrap = false
+            )
+            if (isExpiringSoon && isCodeValid) {
+                val next = remember(timeStep, account, isMasked) {
+                    if (isMasked) formatOtpCode(code, true)
+                    else TotpGenerator.nextPeriodPreview(account, currentSecondsState.value)
+                        ?.let { formatOtpCode(it, false) }
+                }
+                if (next != null) Text(
+                    text = "下一组 $next",
+                    style = CompactMetaMonospaceStyle.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+        }
 
         if (isHotp) {
             IconButton(

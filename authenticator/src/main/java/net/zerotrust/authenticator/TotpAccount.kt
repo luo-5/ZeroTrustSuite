@@ -30,7 +30,10 @@ data class TotpAccount(
     val otpType: OtpType = OtpType.TOTP,
     val counter: Long = 0L,
     val isPinned: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val tags: List<String> = emptyList(),
+    val isTrashed: Boolean = false,
+    val trashedAt: Long = 0L
 ) {
     /**
      * 归一化唯一指纹（仅限进程内内存去重比对，严禁明文落盘至未加密文件或外层 JSON）
@@ -96,6 +99,11 @@ data class TotpAccount(
             put("counter", counter)
             put("isPinned", isPinned)
             put("updatedAt", updatedAt)
+            if (tags.isNotEmpty()) put("tags", org.json.JSONArray(AccountPolicy.normalizeTags(tags)))
+            if (isTrashed) {
+                put("isTrashed", true)
+                put("trashedAt", trashedAt.takeIf { it > 0 } ?: updatedAt)
+            }
         }
     }
 
@@ -125,6 +133,13 @@ data class TotpAccount(
         }
 
         fun fromJson(json: JSONObject): TotpAccount {
+            val modified = json.optLong("updatedAt", System.currentTimeMillis())
+            val trashed = json.optBoolean("isTrashed", false)
+            val deleted = json.optLong("trashedAt", 0L).takeIf { it > 0 }
+                ?: modified.takeIf { it > 0 } ?: System.currentTimeMillis()
+            val tags = json.optJSONArray("tags")?.let { values ->
+                AccountPolicy.normalizeTags((0 until values.length()).mapNotNull { values.opt(it) as? String })
+            }.orEmpty()
             val parsedDigits = json.optInt("digits", 6).coerceIn(6, 8)
             val parsedPeriod = json.optInt("period", 30).let { if (it <= 0) 30 else it.coerceIn(5, 300) }
             return TotpAccount(
@@ -138,7 +153,7 @@ data class TotpAccount(
                 otpType = OtpType.fromString(json.optString("otpType", "TOTP")),
                 counter = json.optLong("counter", 0L).coerceAtLeast(0L),
                 isPinned = json.optBoolean("isPinned", false),
-                updatedAt = json.optLong("updatedAt", System.currentTimeMillis())
+                updatedAt = modified, tags = tags, isTrashed = trashed, trashedAt = if (trashed) deleted else 0L
             )
         }
     }

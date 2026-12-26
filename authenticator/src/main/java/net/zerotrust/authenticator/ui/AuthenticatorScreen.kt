@@ -6,6 +6,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import net.zerotrust.authenticator.AccountPolicy
+import net.zerotrust.authenticator.ui.screens.AccountTrashScreen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,11 +68,15 @@ fun AuthenticatorScreen(
         }
     }
 
-    LaunchedEffect(uiState.snackbarMessage) {
+    LaunchedEffect(uiState.snackbarMessage, uiState.undoTrashId) {
         val msg = uiState.snackbarMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            val undoId = uiState.undoTrashId?.takeIf { msg == "已移入回收站" }
+            val result = snackbarHostState.showSnackbar(
+                msg, actionLabel = undoId?.let { "撤销" }, duration = SnackbarDuration.Short
+            )
             viewModel.consumeSnackbar()
+            if (undoId != null && result == SnackbarResult.ActionPerformed) viewModel.restoreFromTrash(undoId)
         }
     }
 
@@ -179,21 +187,28 @@ fun AuthenticatorScreen(
         viewModel.setSearchActive(false)
     }
 
-    val filteredAccounts = remember(uiState.accounts, uiState.searchQuery) {
-        if (uiState.searchQuery.isBlank()) uiState.accounts
-        else uiState.accounts.filter {
-            it.issuer.contains(uiState.searchQuery, ignoreCase = true) ||
-                it.name.contains(uiState.searchQuery, ignoreCase = true)
-        }
+    var chosenTag by remember { mutableStateOf<String?>(null) }
+    val active = remember(uiState.accounts) { uiState.accounts.filterNot { it.isTrashed } }
+    val tags = remember(active) { AccountPolicy.tags(active) }
+    val selected = chosenTag?.takeIf { it in tags }
+    val filteredAccounts = remember(active, uiState.searchQuery, selected) {
+        AccountPolicy.filter(active, uiState.searchQuery, selected)
     }
 
     when (uiState.route) {
+        AuthRoute.Trash -> AccountTrashScreen(
+            uiState.accounts, snackbarHostState,
+            onBack = { viewModel.navigateTo(AuthRoute.Home) },
+            onRestore = viewModel::restoreFromTrash,
+            onDelete = { ids -> requireReAuth(ReAuthAction.PERMANENT_DELETE) { viewModel.emptyTrash(ids) } }
+        )
         AuthRoute.Home -> {
             AuthHomeContent(
                 uiState = uiState,
                 filteredAccounts = filteredAccounts,
                 currentSecondsState = currentSecondsState,
                 snackbarHostState = snackbarHostState,
+                tags = tags, selectedTag = selected, onSelectTag = { chosenTag = it },
                 onSearchActiveChange = viewModel::setSearchActive,
                 onSearchQueryChange = viewModel::updateSearchQuery,
                 onTogglePrivacyMask = viewModel::togglePrivacyMask,
@@ -202,7 +217,7 @@ fun AuthenticatorScreen(
                 onSyncNow = viewModel::syncNow,
                 onLockNow = { viewModel.lockVaultNow(isManualTrigger = true) },
                 onRequestExportBatchQr = {
-                    if (uiState.accounts.isEmpty()) viewModel.postMessage("当前暂无可导出的账号")
+                    if (active.isEmpty()) viewModel.postMessage("当前暂无可导出的账号")
                     else requireReAuth(ReAuthAction.EXPORT_PLAIN_QR) { viewModel.openSheet(AuthSheet.MigrationQrExport) }
                 },
                 onRestorePreOpSnapshot = { requireReAuth(ReAuthAction.RESTORE_VAULT, viewModel::restorePreOpSnapshot) },
@@ -244,7 +259,7 @@ fun AuthenticatorScreen(
             summary = SyncStatusSummary(
                 serverUrl = uiState.serverUrl,
                 defaultServerUrl = CloudSyncManager.DEFAULT_SERVER_URL,
-                itemCount = uiState.accounts.size,
+                itemCount = active.size,
                 itemUnitLabel = "个令牌",
                 lastSyncTimeMs = uiState.lastSyncTimeMs,
                 highWaterSeq = uiState.highWaterSeq,
@@ -291,7 +306,7 @@ fun AuthenticatorScreen(
 
         AuthRoute.NfcWizard -> AuthNfcScreen(
             activity = activity,
-            accounts = uiState.accounts,
+            accounts = active,
             syncKeyStore = viewModel.syncCoordinator.getSyncKeyStore(),
             hasPinFallback = uiState.hasPinConfigured,
             pinAttemptLimiter = viewModel.pinAttemptLimiter,

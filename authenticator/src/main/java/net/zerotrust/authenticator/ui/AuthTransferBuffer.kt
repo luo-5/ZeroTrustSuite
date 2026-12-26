@@ -62,8 +62,9 @@ internal class AuthTransferBuffer {
         }
 
         fun exportUris(accounts: List<TotpAccount>): ByteArray = WipeableByteArrayOutputStream().use { out ->
-            require(accounts.isNotEmpty())
-            accounts.forEach { account ->
+            val active = accounts.filterNot { it.isTrashed }
+            require(active.isNotEmpty())
+            active.forEach { account ->
                 SecureBytes.use(account.toOtpAuthUri().toByteArray()) { row ->
                     require(row.none { it == 13.toByte() || it == 10.toByte() })
                     out.write(row)

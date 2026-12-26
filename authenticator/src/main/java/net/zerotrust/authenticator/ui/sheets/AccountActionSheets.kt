@@ -221,7 +221,7 @@ fun AccountActionsBottomSheet(
             if (!confirmDelete) {
                 ActionRowItem(
                     icon = Icons.Rounded.Delete,
-                    label = "删除账号",
+                    label = "移入回收站",
                     tint = colors.danger,
                     onClick = { confirmDelete = true }
                 )
@@ -236,7 +236,7 @@ fun AccountActionsBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "确认删除此验证码？删除后将记录单向 SHA-256 墓碑，防止云同步时复活。",
+                            text = "移入加密回收站后，30 天内可以恢复。到期将永久删除。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onDangerContainer
                         )
@@ -258,7 +258,7 @@ fun AccountActionsBottomSheet(
                                 ),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("确认删除")
+                                Text("移入回收站")
                             }
                         }
                     }

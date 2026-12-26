@@ -1,5 +1,6 @@
 package net.zerotrust.authenticator.sync
 
+import net.zerotrust.authenticator.AccountPolicy
 import net.zerotrust.authenticator.OtpType
 import net.zerotrust.authenticator.TotpAccount
 import java.util.Locale
@@ -96,12 +97,10 @@ object PullMergePlanner {
      * 若为 HOTP 且核心配置一致，则保留最新元数据并取最大的 counter
      */
     fun mergeHotpMaxCounter(a: TotpAccount, b: TotpAccount): TotpAccount {
-        if (a.otpType == OtpType.HOTP && b.otpType == OtpType.HOTP && isSameValue(a, b)) {
-            val maxCounter = maxOf(a.counter, b.counter)
-            val base = if (a.updatedAt >= b.updatedAt) a else b
-            return base.copy(counter = maxCounter)
-        }
-        return if (a.updatedAt >= b.updatedAt) a else b
+        val base = AccountPolicy.mergeMetadata(a, b)
+        return if (a.otpType == OtpType.HOTP && isSameValue(a, b)) {
+            base.copy(counter = maxOf(a.counter, b.counter))
+        } else base
     }
 
     /**
@@ -112,16 +111,20 @@ object PullMergePlanner {
             return CrossVersionPlanResult(emptyList(), emptyList())
         }
 
-        val groupedByIdentity = LinkedHashMap<AccountIdentityKey, MutableList<VersionAccountVariant>>()
+        // A rename keeps its stable vault ID. Choose one name before grouping across devices
+        // so an old snapshot cannot re-create a moved or restored entry under a former name.
+        val latestNames = mutableMapOf<String, TotpAccount>()
+        val allVariants = mutableListOf<VersionAccountVariant>()
         for (snap in snapshots) {
             for (acc in snap.accounts) {
-                val key = AccountIdentityKey.fromAccount(acc)
-                val effectiveAcc = if (snap.versionTimestamp > 0L) {
+                val effectiveAcc = if (acc.updatedAt <= 0L && snap.versionTimestamp > 0L) {
                     acc.copy(updatedAt = snap.versionTimestamp)
                 } else {
                     acc
                 }
-                groupedByIdentity.getOrPut(key) { mutableListOf() }.add(
+                val previous = latestNames[acc.id]
+                latestNames[acc.id] = previous?.let { AccountPolicy.mergeMetadata(it, effectiveAcc) } ?: effectiveAcc
+                allVariants.add(
                     VersionAccountVariant(
                         versionId = snap.versionId,
                         versionTimestamp = if (snap.versionTimestamp > 0L) snap.versionTimestamp else acc.updatedAt,
@@ -131,6 +134,9 @@ object PullMergePlanner {
             }
         }
 
+        val groupedByIdentity = allVariants.groupBy {
+            AccountIdentityKey.fromAccount(latestNames.getValue(it.account.id))
+        }
         val autoResolved = mutableListOf<TotpAccount>()
         val conflicts = mutableListOf<CrossVersionConflict>()
 
@@ -158,9 +164,11 @@ object PullMergePlanner {
                     val existing = distinctVariants.find { isSameValue(it.account, v.account) }
                     if (existing == null) {
                         distinctVariants.add(v)
-                    } else if (v.account.otpType == OtpType.HOTP && v.account.counter > existing.account.counter) {
-                        val idx = distinctVariants.indexOf(existing)
-                        distinctVariants[idx] = v
+                    } else {
+                        val latest = if (v.versionTimestamp > existing.versionTimestamp) v else existing
+                        distinctVariants[distinctVariants.indexOf(existing)] = latest.copy(
+                            account = mergeHotpMaxCounter(existing.account, v.account)
+                        )
                     }
                 }
 
@@ -199,6 +207,7 @@ object PullMergePlanner {
 
         val localMap = localAccounts.associateBy { AccountIdentityKey.fromAccount(it) }
 
+        val localById = localAccounts.associateBy { it.id }
         for (candidate in cloudCandidates) {
             val key = AccountIdentityKey.fromAccount(candidate)
             val isTombstoned = matchesTombstone(candidate, localTombstones)
@@ -207,12 +216,20 @@ object PullMergePlanner {
                 continue
             }
 
-            val existingLocal = localMap[key]
+            val existingLocal = localById[candidate.id] ?: localMap[key]
             if (existingLocal == null) {
                 toAdd.add(candidate)
             } else if (isSameValue(candidate, existingLocal)) {
-                if (candidate.otpType == OtpType.HOTP && candidate.counter > existingLocal.counter) {
-                    toAdd.add(existingLocal.copy(counter = candidate.counter, updatedAt = System.currentTimeMillis()))
+                val merged = mergeHotpMaxCounter(existingLocal, candidate)
+                val rename = merged.id == existingLocal.id &&
+                    (merged.issuer != existingLocal.issuer || merged.name != existingLocal.name)
+                if (rename || !AccountPolicy.sameMetadata(existingLocal, merged) || merged.counter > existingLocal.counter) {
+                    toAdd.add(existingLocal.copy(
+                        name = if (rename) merged.name else existingLocal.name,
+                        issuer = if (rename) merged.issuer else existingLocal.issuer,
+                        tags = merged.tags, isTrashed = merged.isTrashed, trashedAt = merged.trashedAt,
+                        counter = merged.counter, updatedAt = merged.updatedAt
+                    ))
                 } else {
                     skippedIdentical.add(existingLocal)
                 }
@@ -261,7 +278,7 @@ object PullMergePlanner {
         val remoteByIdentity = remote.associateBy(AccountIdentityKey::fromAccount)
         return local.any { account ->
             val peer = remoteByIdentity[AccountIdentityKey.fromAccount(account)]
-            peer == null || !isSameValue(account, peer) ||
+            peer == null || !isSameValue(account, peer) || !AccountPolicy.sameMetadata(account, peer) ||
                 (account.otpType == OtpType.HOTP && account.counter > peer.counter)
         }
     }

@@ -69,6 +69,14 @@ object TotpGenerator {
 
     internal fun debugCurrentThreadMacCount(): Int = sessionLock.read { currentMacMap().size }
 
+    fun nextPeriodPreview(account: TotpAccount, timestampSeconds: Long): String? {
+        if (account.otpType != OtpType.TOTP || account.isTrashed || account.period <= 0) return null
+        if (getRemainingSeconds(timestampSeconds, account.period) > 5) return null
+        return generateTotpForCounter(
+            account.secretKey, timestampSeconds / account.period + 1, account.digits, account.algorithm
+        )
+    }
+
     fun generateForAccount(
         account: TotpAccount,
         timestampSeconds: Long = System.currentTimeMillis() / 1000L

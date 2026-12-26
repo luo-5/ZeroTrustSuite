@@ -63,12 +63,28 @@ internal class AccountVaultDiskStore(
         TotpGenerator.clearCache()
     }
 
-    fun loadOrCachedMutable(): MutableList<TotpAccount> =
-        (synchronized(cacheLock) { cachedAccounts } ?: loadFromDiskInternal()).toMutableList()
+    fun currentLocked(nowMs: Long = System.currentTimeMillis()): List<TotpAccount> {
+        if (isVaultLocked) return emptyList()
+        val rows = synchronized(cacheLock) { cachedAccounts } ?: loadFromDiskInternal()
+        return if (rows.any { AccountPolicy.expired(it, nowMs) }) commitListLocked(rows, nowMs = nowMs) else rows
+    }
 
-    fun commitListLocked(list: List<TotpAccount>): List<TotpAccount> {
-        val sorted = AccountVaultHelpers.sortAccounts(AccountVaultHelpers.deduplicateAccounts(list))
+    fun loadOrCachedMutable(): MutableList<TotpAccount> = currentLocked().toMutableList()
+
+    fun commitListLocked(
+        list: List<TotpAccount>,
+        permanent: Set<String> = emptySet(),
+        nowMs: Long = System.currentTimeMillis()
+    ): List<TotpAccount> {
+        val (discarded, retained) = AccountVaultHelpers.deduplicateAccounts(list).partition {
+            it.isTrashed && (it.id in permanent || AccountPolicy.expired(it, nowMs))
+        }
+        val sorted = AccountVaultHelpers.sortAccounts(retained)
         if (!persistVaultInternal(sorted)) return synchronized(cacheLock) { cachedAccounts.orEmpty() }
+        if (discarded.isNotEmpty()) {
+            securityPrefs.recordDeletedAccounts(discarded)
+            TotpGenerator.clearCache()
+        }
         synchronized(cacheLock) {
             if (isVaultLocked) return emptyList()
             cachedAccounts = sorted
@@ -253,7 +269,7 @@ internal class AccountVaultDiskStore(
                     publishVaultError()
                 }
                 TotpGenerator.clearCache()
-                Result.success(clean.size)
+                Result.success(currentLocked().size)
             } catch (e: Exception) {
                 Result.failure(e)
             } finally {

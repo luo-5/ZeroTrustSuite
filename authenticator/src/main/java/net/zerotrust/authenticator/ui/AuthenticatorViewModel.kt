@@ -91,7 +91,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     fun dismissSheet() = _uiState.update { it.dismissSheet() }
     fun setSearchActive(active: Boolean) = _uiState.update { it.toggleSearch(active) }
     fun updateSearchQuery(query: String) = _uiState.update { it.copy(searchQuery = query) }
-    fun consumeSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }
+    fun consumeSnackbar() = _uiState.update { it.copy(snackbarMessage = null, undoTrashId = null) }
     fun postMessage(message: String) = _uiState.update { it.copy(snackbarMessage = message) }
 
     fun togglePrivacyMask() {
@@ -276,13 +276,30 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun deleteAccount(id: String) {
+    fun deleteAccount(id: String) = changeTrash("已移入回收站", id) { storage.deleteAccount(id) }
+
+    fun restoreFromTrash(id: String) = changeTrash("已恢复账号") { storage.restoreAccount(id) }
+
+    fun emptyTrash(ids: Set<String>) = changeTrash("已永久删除") { storage.permanentlyDeleteAccounts(ids) }
+
+    private fun changeTrash(
+        message: String,
+        undoId: String? = null,
+        mutation: suspend () -> List<TotpAccount>
+    ) {
         val gen = sessionGuard.current()
         viewModelScope.launch {
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-            val updated = storage.deleteAccount(id)
+            val updated = mutation()
             if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-            _uiState.update { it.copy(accounts = updated, activeSheet = AuthSheet.None, snackbarMessage = "已删除账号") }
+            val failed = storage.getLastVaultError() != null
+            _uiState.update {
+                it.copy(
+                    accounts = updated, activeSheet = AuthSheet.None,
+                    undoTrashId = if (failed) null else undoId,
+                    snackbarMessage = if (failed) "金库写入未完成" else message
+                )
+            }
         }
     }
 

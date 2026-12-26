@@ -173,17 +173,14 @@ class AccountStorage internal constructor(
             synchronized(diskStore.cacheLock) {
                 if (!isCurrent()) return@withLock emptyList()
                 diskStore.isVaultLocked = false
-                diskStore.cachedAccounts?.let { return@withLock it }
             }
-            diskStore.loadFromDiskInternal()
+            diskStore.currentLocked()
         }
     }
 
     suspend fun loadAccounts(): List<TotpAccount> = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
-            if (diskStore.isVaultLocked) return@withLock emptyList()
-            synchronized(diskStore.cacheLock) { diskStore.cachedAccounts?.let { return@withLock it } }
-            diskStore.loadFromDiskInternal()
+            diskStore.currentLocked()
         }
     }
 
@@ -227,7 +224,7 @@ class AccountStorage internal constructor(
                 diskStore.cachedAccounts = clean
                 diskStore.publishVaultError()
             }
-            clean
+            diskStore.currentLocked()
         }
     }
 
@@ -301,16 +298,31 @@ class AccountStorage internal constructor(
         }
     }
 
-    suspend fun deleteAccount(id: String): List<TotpAccount> = withContext(Dispatchers.IO) {
-        diskStore.ioMutex.withLock {
-            if (diskStore.isVaultLocked) return@withLock emptyList()
-            val list = diskStore.loadOrCachedMutable()
-            val removed = list.find { it.id == id }
-            list.removeAll { it.id == id }
-            TotpGenerator.clearCache()
-            diskStore.commitListLocked(list).also {
-                if (getLastVaultError() == null && !isLocked()) removed?.let(securityPrefs::recordDeletedAccount)
+    suspend fun deleteAccount(id: String, nowMs: Long = System.currentTimeMillis()): List<TotpAccount> =
+        setTrashed(id, true, nowMs)
+
+    suspend fun restoreAccount(id: String, nowMs: Long = System.currentTimeMillis()): List<TotpAccount> =
+        setTrashed(id, false, nowMs)
+
+    private suspend fun setTrashed(id: String, trash: Boolean, nowMs: Long): List<TotpAccount> =
+        withContext(Dispatchers.IO) {
+            diskStore.ioMutex.withLock {
+                if (isLocked()) return@withLock emptyList()
+                val list = diskStore.currentLocked(nowMs).toMutableList()
+                val idx = list.indexOfFirst { it.id == id }
+                if (idx < 0 || list[idx].isTrashed == trash) return@withLock list
+                list[idx] = AccountPolicy.move(list[idx], trash, nowMs)
+                TotpGenerator.clearCache()
+                diskStore.commitListLocked(list, nowMs = nowMs)
             }
+        }
+
+    suspend fun permanentlyDeleteAccounts(ids: Set<String>): List<TotpAccount> = withContext(Dispatchers.IO) {
+        diskStore.ioMutex.withLock {
+            if (isLocked()) return@withLock emptyList()
+            val list = diskStore.currentLocked()
+            if (list.none { it.isTrashed && it.id in ids }) return@withLock list
+            diskStore.commitListLocked(list, permanent = ids)
         }
     }
 
