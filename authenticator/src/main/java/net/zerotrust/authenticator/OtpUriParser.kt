@@ -20,7 +20,7 @@ object OtpUriParser {
         return if (single != null) listOf(single) else emptyList()
     }
 
-    fun parse(inputString: String): TotpAccount? {
+    fun parse(inputString: String, strict: Boolean = false): TotpAccount? {
         val trimmed = inputString.trim()
         val lower = trimmed.lowercase(Locale.US)
 
@@ -75,6 +75,12 @@ object OtpUriParser {
                 val cleanSecret = Base32Codec.normalize(secret)
                 if (cleanSecret.isEmpty() || !hasDecodedBytes(cleanSecret)) return null
 
+                if (strict) {
+                    if (cleanSecret.length > 4096 || cleanSecret.length % 8 in setOf(1, 3, 6)) return null
+                    if (params["digits"]?.toIntOrNull() !in 6..8 && "digits" in params) return null
+                    if (isTotp && "period" in params && params["period"]?.toIntOrNull() !in 5..300) return null
+                    if (isHotp && (params["counter"]?.toLongOrNull() ?: -1) < 0L) return null
+                }
                 val issuer = params["issuer"]?.ifBlank { pathIssuer } ?: pathIssuer
                 val rawDigits = params["digits"]?.toIntOrNull() ?: 6
                 val digits = rawDigits.coerceIn(6, 8)

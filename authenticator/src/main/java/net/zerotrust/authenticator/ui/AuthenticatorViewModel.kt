@@ -133,18 +133,10 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         autoLockController.onForegrounded(isChangingConfigurations) { lockVaultNow() }
     }
 
-    @Volatile
-    private var pendingExportPayload: String? = null
-
-    fun setPendingExportPayload(payload: String?) {
-        pendingExportPayload = payload
-    }
-
-    fun consumePendingExportPayload(): String? {
-        val current = pendingExportPayload
-        pendingExportPayload = null
-        return current
-    }
+    internal val files = AuthDocumentTransfer(
+        getApplication<Application>().contentResolver, viewModelScope, sessionGuard, storage, syncDelegate,
+        syncCoordinator, ::postMessage
+    )
 
     override fun onCleared() {
         lockVaultNow()
@@ -165,7 +157,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         tempRevealJob?.cancel()
         sessionGuard.invalidateOnLock()
         syncDelegate.cancelPending()
-        pendingExportPayload = null
+        files.clear()
         storage.lockVault()
         net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
         _uiState.update { it.locked() }
@@ -179,7 +171,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         tempRevealJob?.cancel()
         sessionGuard.invalidateOnLock()
         syncDelegate.cancelPending()
-        pendingExportPayload = null
+        files.clear()
         storage.lockVault()
         net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
         _uiState.update {
@@ -304,22 +296,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun importQrAccounts(incoming: List<TotpAccount>) {
-        val gen = sessionGuard.current()
-        viewModelScope.launch {
-            if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-            val (added, updated) = storage.importQrAccounts(incoming)
-            val latest = storage.loadAccounts()
-            if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-            val msg = if (incoming.size == 1) {
-                val one = incoming[0]
-                "${if (added > 0) "已添加" else "已更新"}: ${one.issuer.ifBlank { one.name }}"
-            } else {
-                "已批量导入 ${incoming.size} 个账号（新增 $added，更新 $updated）"
-            }
-            _uiState.update { it.copy(accounts = latest, route = AuthRoute.Home, snackbarMessage = msg) }
-        }
-    }
+    fun importQrAccounts(incoming: List<TotpAccount>) = syncDelegate.importAccounts(incoming)
 
     fun enqueuePendingIntentImport(incoming: List<TotpAccount>) {
         if (incoming.isEmpty() || storage.isLocked()) return
@@ -333,21 +310,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
 
     fun confirmPendingIntentImport() {
         val pending = _uiState.value.pendingIntentAccounts
-        if (pending.isEmpty()) return
-        val gen = sessionGuard.current()
-        viewModelScope.launch {
-            if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-            val (added, updated) = storage.importQrAccounts(pending)
-            val latest = storage.loadAccounts()
-            if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-            _uiState.update {
-                it.copy(
-                    accounts = latest,
-                    pendingIntentAccounts = emptyList(),
-                    snackbarMessage = "已确认导入 ${pending.size} 个账号（新增 $added，更新 $updated）"
-                )
-            }
-        }
+        if (pending.isNotEmpty()) importQrAccounts(pending)
     }
 
     fun dismissPendingIntentImport() = _uiState.update { it.copy(pendingIntentAccounts = emptyList()) }
@@ -394,7 +357,6 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     fun refreshRemoteVersions() = syncDelegate.refreshRemoteVersions()
     fun pullSelectedVersions(selected: List<RelayApiClient.RemoteVersionMeta>, allowHistoricalRestore: Boolean) =
         syncDelegate.pullSelectedVersions(selected, allowHistoricalRestore)
-    fun importZtbakText(rawText: String) = syncDelegate.importZtbakText(rawText)
     fun importNfcCompactAccounts(accounts: List<TotpAccount>) = syncDelegate.importNfcCompactAccounts(accounts)
     fun applyResolvedMergePlan(toAdd: List<TotpAccount>, toUpdate: List<TotpAccount>, toRestore: List<TotpAccount>) =
         syncDelegate.applyResolvedMergePlan(toAdd, toUpdate, toRestore)

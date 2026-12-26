@@ -66,6 +66,8 @@ data class AuthUiState(
     val maxVersionsLimit: Int = 300,
     val pendingMergeSession: AuthSyncCoordinator.PendingMergeSession? = null,
     val pendingIntentAccounts: List<TotpAccount> = emptyList(),
+    val migrationPasswordFor: net.zerotrust.authenticator.migration.TokenFormat? = null,
+    val migrationError: String? = null,
     val snackbarMessage: String? = null
 ) {
     fun navigateTo(target: AuthRoute): AuthUiState = copy(
@@ -91,6 +93,8 @@ data class AuthUiState(
         activeSheet = AuthSheet.None,
         pendingMergeSession = null,
         pendingIntentAccounts = emptyList(),
+        migrationPasswordFor = null,
+        migrationError = null,
         remoteVersions = emptyList(),
         isSyncing = false,
         syncStatusMessage = null,

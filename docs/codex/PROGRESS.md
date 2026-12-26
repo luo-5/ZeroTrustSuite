@@ -15,7 +15,7 @@
   - [x] Target 5: Privacy Side-Channel & Memory Hygiene Audit
 - [ ] **Phase 2 (P0 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
   - [x] Wave 1: Relay Node Health Probe & Multi-Node Profile Switching
-  - [ ] Wave 2: Mainstream 2FA Importer (Aegis / 2FAS / Ente / URI) & Compatible Exporter
+  - [x] Wave 2: Mainstream 2FA Importer (Aegis / 2FAS / Ente / URI) & Compatible Exporter
   - [ ] Wave 3: Authenticator Next-Code Preview, 30-Day Encrypted Trash & Lightweight Tag Filter
   - [ ] Wave 4: Secure Notes Encrypted Image Attachments & Cloud Version Diff Preview
 - [ ] **Phase 3 (P1 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
@@ -64,4 +64,5 @@ Device verification remains open for Android Keystore invalidation and biometric
 | --- | --- | --- | --- | --- | --- | --- |
 | Baseline (`v3.0.1`) | `adbee69b42cc` | 150/150 | 17/17 | 414 | 0 | Clean sanitized open-source baseline |
 | Phase 1 | `911e46f74600` | 190/190 | 19/19 | 416 | 0 | P1-01 to P1-21. Both R8 builds in placeholder relay mode. Hardware checks listed above. |
-| Wave 1 | This commit | 198/198 | 20/20 | 416 | 0 | Read-only health and admission probe, five encrypted profiles, legacy adoption and relay-scoped watermarks. Verify device TLS and credential prompts. |
+| Wave 1 | `5c579f2a89eb` | 198/198 | 20/20 | 416 | 0 | Read-only health and admission probe, five encrypted profiles, legacy adoption and relay-scoped watermarks. Verify device TLS and credential prompts. |
+| Wave 2 | This commit | 206/206 | 20/20 | 416 | 0 | Offline import with snapshots and guarded URI export. Aegis and 2FAS interop also checked with independent synthetic files. Verify SAF and rotation on device. |

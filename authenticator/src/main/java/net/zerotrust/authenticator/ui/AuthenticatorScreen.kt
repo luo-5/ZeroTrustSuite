@@ -25,7 +25,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.zerotrust.authenticator.AuthSecurityPreferences
 import net.zerotrust.authenticator.CloudSyncManager
-import net.zerotrust.authenticator.EncryptedBackupManager
 import net.zerotrust.authenticator.OtpUriParser
 import net.zerotrust.authenticator.domain.QrBitmapCodec
 import net.zerotrust.authenticator.ui.components.CameraScannerOverlay
@@ -42,10 +41,6 @@ import net.zerotrust.ui.security.SecurityCenterScreen
 import net.zerotrust.ui.sync.CloudVersionPickerScreen
 import net.zerotrust.ui.sync.SyncBackupCenterScreen
 import net.zerotrust.ui.sync.SyncStatusSummary
-import java.text.SimpleDateFormat
-import java.util.Arrays
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun AuthenticatorScreen(
@@ -64,7 +59,6 @@ fun AuthenticatorScreen(
 
     LaunchedEffect(uiState.isLocked) {
         if (uiState.isLocked) {
-            viewModel.setPendingExportPayload(null)
             pendingPinAction = null
             pendingPinSuccess = null
         }
@@ -135,33 +129,16 @@ fun AuthenticatorScreen(
         else viewModel.postMessage("需要相机权限以扫描二维码，也可从相册导入图片")
     }
 
-    val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val payload = viewModel.consumePendingExportPayload()
-        if (uri != null && payload != null) {
-            scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { os ->
-                            os.write(payload.toByteArray(Charsets.UTF_8)); os.flush()
-                        } ?: error("无法打开输出文件流")
-                    }
-                }.onSuccess { viewModel.postMessage("已导出 V3 加密备份文件 (.ztbak)") }
-                    .onFailure { err -> viewModel.postMessage("导出备份失败: ${err.message}") }
-            }
-        }
-    }
-
-    val importBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val rawText = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                }
-                if (rawText.isNullOrBlank()) viewModel.postMessage("所选备份文件为空")
-                else viewModel.importZtbakText(rawText)
-            }
-        }
-    }
+    val files = viewModel.files
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { files.saveSelected(it, plaintext = false) }
+    val exportUriLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { files.saveSelected(it, plaintext = true) }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(), files::importSelected
+    )
 
     if (uiState.isLocked) {
         ZeroTrustLockScreen(
@@ -287,23 +264,14 @@ fun AuthenticatorScreen(
             onUndoLastSync = viewModel::undoLastSync,
             onOpenNfcWizard = { viewModel.navigateTo(AuthRoute.NfcWizard) },
             onExportLocalBackup = {
-                scope.launch {
-                    val exported = withContext(Dispatchers.Default) {
-                        val keyChars = viewModel.syncCoordinator.getSyncKeyStore().getOrCreateKeyChars()
-                        try {
-                            EncryptedBackupManager.exportEncryptedBackup(
-                                accounts = uiState.accounts,
-                                backupPassword = keyChars,
-                                deletedTombstones = viewModel.storage.securityPrefs.getDeletedTombstones()
-                            )
-                        } finally { Arrays.fill(keyChars, '\u0000') }
-                    }
-                    viewModel.setPendingExportPayload(exported)
-                    val df = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                    exportBackupLauncher.launch("ZeroTrust_Auth_V3_$df.ztbak")
+                files.prepareExport(plaintext = false) { exportBackupLauncher.launch(it) }
+            },
+            onImportLocalBackup = { files.requestImport { importBackupLauncher.launch(arrayOf("*/*")) } },
+            additionalBackupActions = {
+                TokenTransferActions(uiState, files, ::requireReAuth) {
+                    files.prepareExport(plaintext = true) { exportUriLauncher.launch(it) }
                 }
             },
-            onImportLocalBackup = { importBackupLauncher.launch(arrayOf("*/*")) },
             relayProfiles = viewModel.syncCoordinator.relayProfiles,
             onSyncKeyChanged = viewModel::notifySyncKeyChanged
         )

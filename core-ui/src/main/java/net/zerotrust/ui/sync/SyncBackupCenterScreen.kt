@@ -72,7 +72,8 @@ fun SyncBackupCenterScreen(
     onExportLocalBackup: () -> Unit,
     onImportLocalBackup: () -> Unit,
     relayProfiles: net.zerotrust.sync.RelayProfileStore,
-    onSyncKeyChanged: () -> Unit
+    onSyncKeyChanged: () -> Unit,
+    additionalBackupActions: @Composable () -> Unit = {}
 ) {
     val colors = LocalZeroTrustColors.current
     val scope = rememberCoroutineScope()
@@ -209,6 +210,7 @@ fun SyncBackupCenterScreen(
                         Text("导入备份")
                     }
                 }
+                additionalBackupActions()
             }
 
             SyncAdvancedSection(

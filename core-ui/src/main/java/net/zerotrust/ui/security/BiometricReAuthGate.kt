@@ -78,6 +78,10 @@ enum class ReAuthAction(
         promptTitle = "验证身份以永久删除",
         promptSubtitle = "此操作不可撤销，请确认后继续"
     ),
+    EXPORT_PLAIN_URIS(
+        promptTitle = "验证身份以导出明文令牌",
+        promptSubtitle = "URI 列表包含生成验证码的全部密钥"
+    ),
     EXPORT_PLAIN_NOTE(
         promptTitle = "验证身份以导出或分享明文记事",
         promptSubtitle = "导出后内容不再受金库保护"

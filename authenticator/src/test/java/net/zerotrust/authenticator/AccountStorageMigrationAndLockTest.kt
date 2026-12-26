@@ -258,6 +258,7 @@ class AccountStorageMigrationAndLockTest {
         val before = prefs.getDeletedTombstones()
         val result = runCatching { storage.applyResolvedMerge(emptyList(), emptyList(), listOf(account)) }
         assertTrue(result.isFailure)
+        assertTrue(runCatching { storage.importTokens(listOf(account)) }.isFailure)
         assertTrue(storage.loadAccounts().isEmpty())
         assertEquals(before, prefs.getDeletedTombstones())
     }
@@ -372,5 +373,23 @@ class AccountStorageMigrationAndLockTest {
         assertFalse(storage.debugHasInMemoryAccounts())
         assertTrue(prefs.getDeletedTombstones().isEmpty())
         assertEquals(listOf(account), AccountStorage(dir, delegate, createPrefs()).loadAccounts())
+    }
+
+    @Test
+    fun migrationSnapshotsBeforeApplyingAndPreservesLastUsefulUndo() = runBlocking {
+        val storage = AccountStorage(tempFolder.newFolder(), FakeAesGcmVaultBackend(), createPrefs())
+        val first = TotpAccount(name = "one", issuer = "test", secretKey = "MZXW6")
+        val next = first.copy(id = "two", name = "two")
+        storage.saveAccount(first)
+        val result = storage.importTokens(listOf(first, next))
+        assertEquals(1, result.added)
+        assertEquals(1, result.skipped)
+        assertTrue(storage.hasPreOpSnapshot())
+        assertEquals(2, storage.importTokens(listOf(first, next)).skipped)
+        storage.restorePreOpSnapshot().getOrThrow()
+        assertEquals(listOf(first.id), storage.loadAccounts().map { it.id })
+        storage.lockVault()
+        assertTrue(runCatching { storage.importTokens(listOf(next)) }.isFailure)
+        assertEquals(listOf(first.id), storage.unlockAndLoadAccounts().map { it.id })
     }
 }

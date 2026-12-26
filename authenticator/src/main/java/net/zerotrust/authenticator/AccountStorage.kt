@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.zerotrust.authenticator.AccountVaultHelpers.withCounterFloor
+import net.zerotrust.authenticator.migration.TokenImportPlan
 import net.zerotrust.crypto.AuthBoundKeyManager
 import net.zerotrust.crypto.HardwareKeyStoreManager
 import net.zerotrust.crypto.KeystoreBlobStore
@@ -313,33 +314,24 @@ class AccountStorage internal constructor(
         }
     }
 
-    suspend fun importQrAccounts(incoming: List<TotpAccount>): Pair<Int, Int> = withContext(Dispatchers.IO) {
+    suspend fun importQrAccounts(incoming: List<TotpAccount>): Pair<Int, Int> =
+        importTokens(incoming).let { it.added to it.advanced }
+
+    suspend fun importTokens(incoming: List<TotpAccount>): TokenImportPlan = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
-            if (diskStore.isVaultLocked) return@withLock 0 to 0
-            val list = diskStore.loadOrCachedMutable()
-            var added = 0
-            var updated = 0
-            for (acc in incoming) {
-                val fp = acc.normalizedFingerprint()
-                val idx = list.indexOfFirst { it.id == acc.id || it.normalizedFingerprint() == fp }
-                if (idx >= 0) {
-                    val existing = list[idx]
-                    val merged = if (acc.updatedAt > existing.updatedAt) {
-                        acc.withCounterFloor(existing).copy(id = existing.id)
-                    } else existing.withCounterFloor(acc)
-                    if (merged != existing) {
-                        list[idx] = merged
-                        updated++
-                    }
-                } else {
-                    list.add(acc)
-                    added++
-                }
+            check(!isLocked())
+            val local = diskStore.loadOrCachedMutable()
+            check(!isLocked() && diskStore.lastCorruptError == null)
+            val plan = TokenImportPlan.create(local, incoming)
+            if (plan.added == 0 && plan.advanced == 0) return@withLock plan
+            diskStore.savePreOpSnapshotLocked().getOrThrow()
+            check(!isLocked())
+            val persisted = diskStore.commitListLocked(plan.accounts)
+            check(!isLocked() && getLastVaultError() == null)
+            if (securityPrefs.getDeletedTombstones().isNotEmpty()) {
+                incoming.forEach(securityPrefs::clearDeletedTombstone)
             }
-            diskStore.commitListLocked(list)
-            if (getLastVaultError() != null || isLocked()) return@withLock 0 to 0
-            incoming.forEach(securityPrefs::clearDeletedTombstone)
-            added to updated
+            plan.copy(accounts = persisted)
         }
     }
 

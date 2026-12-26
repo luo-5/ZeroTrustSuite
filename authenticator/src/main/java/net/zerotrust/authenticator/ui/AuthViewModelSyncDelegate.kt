@@ -1,6 +1,11 @@
 package net.zerotrust.authenticator.ui
 
+import java.io.InputStream
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.zerotrust.authenticator.migration.MigrationDocument
+import net.zerotrust.authenticator.migration.TokenMigration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import net.zerotrust.sync.SyncOperation
@@ -17,6 +22,7 @@ internal class AuthViewModelSyncDelegate(
     private val uiState: MutableStateFlow<AuthUiState>,
     private val sessionGuard: VaultSessionGuard
 ) {
+    val transfers = AuthTransferBuffer()
     private val operation = SyncOperation(scope) {
         val message = "操作未完成，请检查金库、密钥和本地存储后重试"
         uiState.update { it.withSyncBusy(false, message, isError = true).copy(snackbarMessage = message) }
@@ -105,15 +111,79 @@ internal class AuthViewModelSyncDelegate(
         }
     }
 
-    fun importZtbakText(rawText: String) {
-        if (storage.isLocked()) return
+    fun importAccounts(incoming: List<TotpAccount>) {
+        if (storage.isLocked() || incoming.isEmpty()) return
         val gen = sessionGuard.current()
         operation.launch {
-            uiState.update { it.withSyncBusy(true, "正在验证并解密备份文件...") }
-            val outcome = syncCoordinator.importZtbakText(rawText)
-            if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
-            handleSyncOutcome(outcome)
+            uiState.update { it.withSyncBusy(true, "正在备份并导入账号…") }
+            applyTokens(gen, incoming, 0)
         }
+    }
+
+    private suspend fun applyTokens(gen: Long, incoming: List<TotpAccount>, invalid: Int) {
+        if (!sessionGuard.isActive(gen, storage::isLocked)) return
+        val result = storage.importTokens(incoming)
+        if (!sessionGuard.isActive(gen, storage::isLocked)) return
+        val message = result.report(invalid)
+        uiState.update {
+            withSnapshotMeta(it.withSyncBusy(false, message).copy(
+                accounts = result.accounts, pendingIntentAccounts = emptyList(),
+                activeSheet = AuthSheet.None, route = AuthRoute.Home, snackbarMessage = message
+            ))
+        }
+    }
+
+    fun dismissMigration() {
+        transfers.retainEncryptedImport(null)
+        uiState.update { it.copy(migrationPasswordFor = null, migrationError = null) }
+    }
+
+    fun importDocument(open: (() -> InputStream?)? = null, password: CharArray? = null) {
+        val gen = sessionGuard.current()
+        if (storage.isLocked() || uiState.value.isSyncing) {
+            password?.fill('\u0000')
+            return
+        }
+        val started = operation.launch {
+            var loaded: ByteArray? = null
+            try {
+                uiState.update { it.withSyncBusy(true, "正在离线读取文件…").copy(migrationError = null) }
+                withContext(Dispatchers.IO) {
+                    loaded = if (open != null) open()?.use(AuthTransferBuffer::readDocument)
+                    else transfers.copyEncryptedImport()
+                }
+                val bytes = checkNotNull(loaded)
+                val doc = withContext(Dispatchers.Default) { TokenMigration.decode(bytes, password) }
+                if (!sessionGuard.isActive(gen, storage::isLocked)) return@launch
+                when (doc) {
+                    MigrationDocument.NativeBackup -> {
+                        val outcome = syncCoordinator.importZtbakText(bytes.decodeToString())
+                        if (sessionGuard.isActive(gen, storage::isLocked)) handleSyncOutcome(outcome)
+                    }
+                    is MigrationDocument.PasswordRequired -> {
+                        transfers.retainEncryptedImport(bytes)
+                        loaded = null
+                        uiState.update { it.withSyncBusy(false, null).copy(migrationPasswordFor = doc.format) }
+                    }
+                    is MigrationDocument.Invalid -> {
+                        if (password == null) handleSyncOutcome(AuthSyncCoordinator.SyncActionOutcome.Failure(doc.message))
+                        else uiState.update { it.withSyncBusy(false, null).copy(migrationError = doc.message) }
+                    }
+                    is MigrationDocument.Parsed -> {
+                        dismissMigration()
+                        if (doc.accounts.isEmpty()) {
+                            handleSyncOutcome(AuthSyncCoordinator.SyncActionOutcome.Failure(
+                                "没有可导入的账号，${doc.invalid} 个无效或不支持"
+                            ))
+                        } else applyTokens(gen, doc.accounts, doc.invalid)
+                    }
+                }
+            } finally {
+                loaded?.fill(0)
+                password?.fill('\u0000')
+            }
+        }
+        if (!started) password?.fill('\u0000')
     }
 
     fun importNfcCompactAccounts(accounts: List<TotpAccount>) {
