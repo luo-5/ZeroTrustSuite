@@ -10,6 +10,9 @@ import net.zerotrust.notes.NotesVaultRepository
 import net.zerotrust.notes.SecureNote
 import net.zerotrust.notes.SyncManager
 import net.zerotrust.sync.LegacyEnvelopeDecoder
+import net.zerotrust.notes.NotesPreferences
+import net.zerotrust.sync.RelayConnection
+import net.zerotrust.sync.RelayProfileStore
 import net.zerotrust.sync.RelayApiClient
 import net.zerotrust.sync.RollbackStateStore
 import net.zerotrust.sync.SyncNamespace
@@ -32,9 +35,14 @@ class NotesSyncCoordinator(
         NotesCloudSyncManager.createVersionedSync(rollbackStore),
     private val deviceIdProvider: () -> String = { "${Build.MANUFACTURER}-${Build.MODEL}".take(48) }
 ) {
-    fun getServerUrl(): String = NotesCloudSyncManager.getServerUrl(appContext)
-    fun saveServerUrl(newUrl: String): Result<String> = NotesCloudSyncManager.setServerUrl(appContext, newUrl)
-    fun resetDefaultServerUrl(): String = NotesCloudSyncManager.resetServerUrl(appContext)
+    val relayProfiles = RelayProfileStore.create(
+        appContext, SyncNamespace.SECURE_NOTES, NotesPreferences.PREFS_NAME,
+        checkNotNull(repo.v2KeyStoreManager), NotesCloudSyncManager.legacyServerUrl(appContext),
+        repo.preferences::hasRelayAdmissionKey, repo.preferences::getRelayAdmissionKeyChars
+    )
+
+    fun getServerUrl(): String = relayProfiles.displayProfile()?.baseUrl.orEmpty()
+    fun hasRelayAdmissionKey(): Boolean = relayProfiles.displayProfile()?.hasAdmissionKey == true
     fun getSyncKeyStore() = keyManager.syncKeyStore
 
     fun getHighWaterSeq(): Long {
@@ -56,17 +64,18 @@ class NotesSyncCoordinator(
 
     suspend fun fetchVersionList(limit: Int = 20): VersionedBlindRelaySync.VersionListResult {
         val keyChars = keyManager.getFixedKeyChars()
-        val admissionChars = repo.preferences.getRelayAdmissionKeyChars()
+        var connection: RelayConnection? = null
         return try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             versionedSync.listRecentVersions(
-                serverBaseUrl = getServerUrl(),
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyChars,
                 limit = limit,
-                relayAdmissionKey = admissionChars
+                relayAdmissionKey = relay.admissionKey
             )
         } finally {
             Arrays.fill(keyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
     }
 
@@ -92,14 +101,15 @@ class NotesSyncCoordinator(
 
     private suspend fun probeLegacySlotOrPushFirst(): NotesSyncActionOutcome {
         val keyChars = keyManager.getFixedKeyChars()
-        val admissionChars = repo.preferences.getRelayAdmissionKeyChars()
+        var connection: RelayConnection? = null
         return try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             when (
                 val legacyPull = RelayApiClient.pullPacket(
-                    serverBaseUrl = getServerUrl(),
+                    serverBaseUrl = relay.baseUrl,
                     namespace = SyncNamespace.SECURE_NOTES,
                     syncKeyChars = keyChars,
-                    relayAdmissionKey = admissionChars
+                    relayAdmissionKey = relay.admissionKey
                 )
             ) {
                 is RelayApiClient.PullOutcome.EmptyVault -> {
@@ -145,7 +155,7 @@ class NotesSyncCoordinator(
             }
         } finally {
             Arrays.fill(keyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
     }
 
@@ -158,18 +168,19 @@ class NotesSyncCoordinator(
     ): NotesSyncActionOutcome {
         if (selectedVersions.isEmpty()) return NotesSyncActionOutcome.Failure("未选择任何云端版本")
         val keyChars = keyManager.getFixedKeyChars()
-        val admissionChars = repo.preferences.getRelayAdmissionKeyChars()
+        var connection: RelayConnection? = null
         val snapshots = mutableListOf<NotesMergePlanner.VersionNotesSnapshot>()
         val remoteDeletedIds = LinkedHashSet<String>()
 
         val pullOutcome = try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             versionedSync.pullLatestOrHistoricalVersions(
-                serverBaseUrl = getServerUrl(),
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyChars,
                 selectedVersions = selectedVersions,
                 allowHistoricalRestore = allowHistoricalRestore,
                 updateWatermark = true,
-                relayAdmissionKey = admissionChars,
+                relayAdmissionKey = relay.admissionKey,
                 onProgress = onProgress
             ) { decrypted ->
                 val ts = if (decrypted.clientTime > 0L) decrypted.clientTime else decrypted.serverTime
@@ -184,7 +195,7 @@ class NotesSyncCoordinator(
             }
         } finally {
             Arrays.fill(keyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
 
         if (pullOutcome.blockedVersions.isNotEmpty()) {
@@ -320,7 +331,7 @@ class NotesSyncCoordinator(
             repo = repo,
             keyManager = keyManager,
             versionedSync = versionedSync,
-            serverUrl = getServerUrl(),
+            relayProfiles = relayProfiles,
             syncKeyChars = syncKeyChars
         )
 
@@ -329,18 +340,19 @@ class NotesSyncCoordinator(
         deletedIds: Set<String> = repo.getDeletedNoteIds()
     ): Result<VersionedBlindRelaySync.VersionPushResult.Success> {
         val keyChars = keyManager.getFixedKeyChars()
-        val admissionChars = repo.preferences.getRelayAdmissionKeyChars()
+        var connection: RelayConnection? = null
         return try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             val cleanNotes = notes.filterNot { LegacyDemoCleaner.isBuiltInDemoNote(it) }
             val plainBytes = SyncManager.serializeInnerVaultPayload(cleanNotes, deletedIds)
             try {
                 when (
                     val res = versionedSync.pushNewVersion(
-                        serverBaseUrl = getServerUrl(),
+                        serverBaseUrl = relay.baseUrl,
                         plainJsonBytes = plainBytes,
                         syncKeyChars = keyChars,
                         deviceId = deviceIdProvider(),
-                        relayAdmissionKey = admissionChars
+                        relayAdmissionKey = relay.admissionKey
                     )
                 ) {
                     is VersionedBlindRelaySync.VersionPushResult.Success -> {
@@ -356,7 +368,7 @@ class NotesSyncCoordinator(
             }
         } finally {
             Arrays.fill(keyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
     }
 }

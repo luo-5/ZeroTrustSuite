@@ -44,7 +44,7 @@ internal class NotesSyncDelegate(
         highWaterSeq = syncCoordinator.getHighWaterSeq(),
         lastSyncTimeMs = repo.preferences.getLastCloudSyncMs(),
         serverUrl = syncCoordinator.getServerUrl(),
-        hasRelayAdmissionKey = repo.preferences.hasRelayAdmissionKey()
+        hasRelayAdmissionKey = syncCoordinator.hasRelayAdmissionKey()
     )
 
     fun syncNow() {
@@ -185,23 +185,6 @@ internal class NotesSyncDelegate(
                 }
             )
         }
-    }
-
-    fun saveServerUrl(url: String): Result<String> {
-        val res = syncCoordinator.saveServerUrl(url)
-        res.onSuccess { resetSyncContext() }
-        return res
-    }
-
-    fun resetDefaultServerUrl(): String {
-        val def = syncCoordinator.resetDefaultServerUrl()
-        resetSyncContext()
-        return def
-    }
-
-    fun saveRelayAdmissionKey(chars: CharArray?) {
-        repo.preferences.saveRelayAdmissionKey(chars)
-        resetSyncContext()
     }
 
     fun notifySyncKeyChanged() {

@@ -52,23 +52,14 @@ private fun readSyncKeyLengthSafely(syncKeyStore: SyncKeyStore): Int {
 @Composable
 fun SyncAdvancedSection(
     syncKeyStore: SyncKeyStore,
-    serverUrl: String,
-    defaultServerUrl: String,
-    hasRelayAdmissionKey: Boolean,
     isBusy: Boolean,
     onRequestReAuth: (ReAuthAction, () -> Unit) -> Unit,
-    onSaveServerUrl: (String) -> Result<String>,
-    onResetDefaultServerUrl: () -> String,
-    onSaveRelayAdmissionKey: (CharArray?) -> Unit,
+    relayProfiles: net.zerotrust.sync.RelayProfileStore,
     onSyncKeyChanged: () -> Unit
 ) {
     val colors = LocalZeroTrustColors.current
 
     var expanded by remember { mutableStateOf(false) }
-    var editedUrl by remember(serverUrl) { mutableStateOf(serverUrl) }
-    var relayKeyInput by remember { mutableStateOf("") }
-    var showRelayKeyPlain by remember { mutableStateOf(false) }
-
     var keyLength by remember { mutableIntStateOf(0) }
     var keySecurityLevel by remember { mutableStateOf(syncKeyStore.getKeySecurityLevel()) }
     var isKeyRevealed by remember { mutableStateOf(false) }
@@ -81,7 +72,6 @@ fun SyncAdvancedSection(
         isKeyRevealed = false
         revealedKeyText = null
         customKeyInput = ""
-        relayKeyInput = ""
     }
 
     fun setFeedback(msg: String, isErr: Boolean) {
@@ -159,21 +149,10 @@ fun SyncAdvancedSection(
                 HorizontalDivider(color = colors.outlineVariant)
 
                 RelayEndpointConfigSection(
-                    serverUrl = serverUrl,
-                    defaultServerUrl = defaultServerUrl,
-                    editedUrl = editedUrl,
-                    hasRelayAdmissionKey = hasRelayAdmissionKey,
-                    relayKeyInput = relayKeyInput,
-                    showRelayKeyPlain = showRelayKeyPlain,
+                    store = relayProfiles,
                     isBusy = isBusy,
                     onRequestReAuth = onRequestReAuth,
-                    onEditedUrlChange = { editedUrl = it },
-                    onRelayKeyInputChange = { relayKeyInput = it },
-                    onToggleRelayKeyVisibility = { showRelayKeyPlain = !showRelayKeyPlain },
-                    onResetDefaultServerUrl = onResetDefaultServerUrl,
-                    onSaveServerUrl = onSaveServerUrl,
-                    onSaveRelayAdmissionKey = onSaveRelayAdmissionKey,
-                    onFeedback = ::setFeedback
+                    onChanged = onSyncKeyChanged
                 )
 
                 HorizontalDivider(color = colors.outlineVariant)

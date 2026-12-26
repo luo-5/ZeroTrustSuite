@@ -118,6 +118,8 @@ android {
     defaultConfig {
         minSdk = 26
         consumerProguardFiles("consumer-rules.pro")
+        buildConfigField("boolean", "HAS_RELAY_PINS", resolvedSpkiPins.isNotEmpty().toString())
+        buildConfigField("String", "RELAY_PIN_EXPIRATION", "\"$resolvedPinExpiration\"")
         buildConfigField("String", "DEFAULT_RELAY_HOST", "\"$rawRelayHost\"")
         buildConfigField("String", "DEFAULT_RELAY_BASE_URL", "\"https://$rawRelayHost/api/sync\"")
     }

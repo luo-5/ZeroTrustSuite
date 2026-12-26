@@ -8,6 +8,9 @@ import net.zerotrust.authenticator.CloudSyncManager
 import net.zerotrust.authenticator.EncryptedBackupManager
 import net.zerotrust.authenticator.TotpAccount
 import net.zerotrust.crypto.SyncKeyUnavailableException
+import net.zerotrust.authenticator.AuthSecurityPreferences
+import net.zerotrust.sync.RelayConnection
+import net.zerotrust.sync.RelayProfileStore
 import net.zerotrust.sync.RelayApiClient
 import net.zerotrust.sync.RollbackStateStore
 import net.zerotrust.sync.SyncNamespace
@@ -57,12 +60,14 @@ class AuthSyncCoordinator(
         data class Failure(val message: String) : SyncActionOutcome
     }
 
-    fun getServerUrl(): String = CloudSyncManager.getServerUrl(appContext)
+    val relayProfiles = RelayProfileStore.create(
+        appContext, SyncNamespace.AUTHENTICATOR, AuthSecurityPreferences.PREFS_SECURITY,
+        checkNotNull(storage.v2KeyStoreManager), CloudSyncManager.legacyServerUrl(appContext),
+        storage.securityPrefs::hasRelayAdmissionKey, storage.securityPrefs::getRelayAdmissionKeyChars
+    )
 
-    fun saveServerUrl(newUrl: String): Result<String> = CloudSyncManager.setServerUrl(appContext, newUrl)
-
-    fun resetDefaultServerUrl(): String = CloudSyncManager.resetServerUrl(appContext)
-
+    fun getServerUrl(): String = relayProfiles.displayProfile()?.baseUrl.orEmpty()
+    fun hasRelayAdmissionKey(): Boolean = relayProfiles.displayProfile()?.hasAdmissionKey == true
     fun getSyncKeyStore() = keyManager.syncKeyStore
 
     fun getHighWaterSeq(): Long {
@@ -89,7 +94,7 @@ class AuthSyncCoordinator(
             storage = storage,
             keyManager = keyManager,
             versionedSync = versionedSync,
-            serverUrl = getServerUrl(),
+            relayProfiles = relayProfiles,
             syncKeyChars = syncKeyChars
         )
 
@@ -102,17 +107,18 @@ class AuthSyncCoordinator(
         } catch (e: SyncKeyUnavailableException) {
             return VersionedBlindRelaySync.VersionListResult.Failure(e.message ?: "同步密钥暂不可用")
         }
-        val admissionChars = storage.securityPrefs.getRelayAdmissionKeyChars()
+        var connection: RelayConnection? = null
         return try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             versionedSync.listRecentVersions(
-                serverBaseUrl = getServerUrl(),
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyChars,
                 limit = limit,
-                relayAdmissionKey = admissionChars
+                relayAdmissionKey = relay.admissionKey
             )
         } finally {
             Arrays.fill(keyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
     }
 
@@ -125,19 +131,20 @@ class AuthSyncCoordinator(
         } catch (e: SyncKeyUnavailableException) {
             return Result.failure(e)
         }
-        val admissionChars = storage.securityPrefs.getRelayAdmissionKeyChars()
+        var connection: RelayConnection? = null
         return try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             val latestAccounts = storage.loadAccounts()
             val tombstones = storage.securityPrefs.getDeletedTombstones()
             val plainBytes = EncryptedBackupManager.serializeInnerSnapshot(latestAccounts, tombstones)
             try {
                 when (
                     val res = versionedSync.pushNewVersion(
-                        serverBaseUrl = getServerUrl(),
+                        serverBaseUrl = relay.baseUrl,
                         plainJsonBytes = plainBytes,
                         syncKeyChars = keyChars,
                         deviceId = "${Build.MANUFACTURER}-${Build.MODEL}".take(48),
-                        relayAdmissionKey = admissionChars
+                        relayAdmissionKey = relay.admissionKey
                     )
                 ) {
                     is VersionedBlindRelaySync.VersionPushResult.Success -> {
@@ -153,7 +160,7 @@ class AuthSyncCoordinator(
             }
         } finally {
             Arrays.fill(keyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
     }
 
@@ -206,18 +213,19 @@ class AuthSyncCoordinator(
         } catch (e: SyncKeyUnavailableException) {
             return SyncActionOutcome.Failure(e.message ?: "同步密钥暂不可用")
         }
-        val admissionChars = storage.securityPrefs.getRelayAdmissionKeyChars()
+        var connection: RelayConnection? = null
         val snapshots = mutableListOf<PullMergePlanner.VersionAccountsSnapshot>()
         val remoteTombstones = mutableSetOf<String>()
 
         val pullOutcome = try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             versionedSync.pullLatestOrHistoricalVersions(
-                serverBaseUrl = getServerUrl(),
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyChars,
                 selectedVersions = selectedVersions,
                 allowHistoricalRestore = allowHistoricalRestore,
                 updateWatermark = true,
-                relayAdmissionKey = admissionChars,
+                relayAdmissionKey = relay.admissionKey,
                 onProgress = onProgress
             ) { decrypted ->
                 val ts = if (decrypted.clientTime > 0L) decrypted.clientTime else decrypted.serverTime
@@ -233,7 +241,7 @@ class AuthSyncCoordinator(
             }
         } finally {
             Arrays.fill(keyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
 
         if (pullOutcome.blockedVersions.isNotEmpty()) {

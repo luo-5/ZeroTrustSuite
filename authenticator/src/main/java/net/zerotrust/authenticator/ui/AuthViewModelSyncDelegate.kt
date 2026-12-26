@@ -40,7 +40,7 @@ internal class AuthViewModelSyncDelegate(
         highWaterSeq = if (storage.isLocked()) 0L else syncCoordinator.getHighWaterSeq(),
         lastSyncTimeMs = storage.securityPrefs.getLastCloudSyncMs(),
         serverUrl = syncCoordinator.getServerUrl(),
-        hasRelayAdmissionKey = storage.securityPrefs.hasRelayAdmissionKey()
+        hasRelayAdmissionKey = syncCoordinator.hasRelayAdmissionKey()
     )
 
     fun syncNow() {
@@ -169,23 +169,6 @@ internal class AuthViewModelSyncDelegate(
                 }
             )
         }
-    }
-
-    fun saveServerUrl(url: String): Result<String> {
-        val res = syncCoordinator.saveServerUrl(url)
-        res.onSuccess { resetSyncContext() }
-        return res
-    }
-
-    fun resetDefaultServerUrl(): String {
-        val def = syncCoordinator.resetDefaultServerUrl()
-        resetSyncContext()
-        return def
-    }
-
-    fun saveRelayAdmissionKey(chars: CharArray?) {
-        storage.securityPrefs.saveRelayAdmissionKey(chars)
-        resetSyncContext()
     }
 
     fun notifySyncKeyChanged() {

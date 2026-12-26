@@ -139,6 +139,21 @@ class TestTokyoSyncRelay(unittest.TestCase):
                 "Zero-Knowledge Scoped Versioned Authenticated Ciphertext",
             )
 
+    def test_optional_health_probe_never_creates_vault_state(self) -> None:
+        headers = {"X-ZT-Probe": "admission"}
+        path = "/api/sync/notes/health"
+        self.assertEqual(self._request("GET", path, headers=headers)[2]["admission"], "not_required")
+        relay.RELAY_ADMISSION_KEY = os.urandom(12).hex()
+        self.assertNotIn("admission", self._request("GET", path)[2])
+        self.assertEqual(self._request("GET", path, headers=headers)[2]["admission"], "required")
+        headers["X-ZT-Relay-Key"] = "invalid"
+        self.assertEqual(self._request("GET", path, headers=headers)[0], 403)
+        headers["X-ZT-Relay-Key"] = relay.RELAY_ADMISSION_KEY
+        status, _, info = self._request("GET", path, headers=headers)
+        self.assertEqual((status, info["admission"]), (200, "accepted"))
+        self.assertNotIn(relay.RELAY_ADMISSION_KEY, json.dumps(info))
+        self.assertEqual(os.listdir(self.tmpdir.name), [])
+
     def test_default_legacy_unscoped_disabled_and_explicit_enable_isolated(self) -> None:
         # 1. 安全默认 ALLOW_LEGACY_UNSCOPED=False：无头请求必须返回 401
         legacy_payload = {"payload": "legacy-secret", "checksum": "sum-legacy"}

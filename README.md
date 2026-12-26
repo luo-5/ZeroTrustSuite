@@ -20,6 +20,12 @@ ZeroTrustSuite 是一套基于零知识端到端加密（E2EE）架构的双应�
 - **可选强生物识别硬件密钥绑定**：通过 `AuthBoundKeyManager`（`CryptoObject`）绑定强生物识别会话密钥，强制开启启动锁，并提供同步密钥与加密备份恢复通路。
 - **传输层与防窥防护**：支持通过 `local.properties` 或环境变量为默认中继域名注入 CA SPKI 证书固定（构建期动态生成 `network_security_config.xml`，正式版严禁明文 HTTP，切换自定义中继 URL 时自动回退系统信任库）；敏感页面、二维码导出、NFC 与冲突解密视图统一调用 `HardenSensitiveWindow()` 启用 `FLAG_SECURE`。
 
+## 中继节点与连接测试
+
+在同步备份中心展开高级设置，可保存最多 5 个命名节点。选中备用节点后点击“切换到此节点”并验证身份才能切换。软件自动沿用旧版地址与准入密钥，第一次保存配置时将旧密钥转为绑定应用、节点 ID 与地址的 Keystore V2 密文。更换地址需重填准入密钥。切换节点保留本地金库，各节点分别记录同步水位。切回原节点会继续检查先前接受的版本链。
+
+“测试连接”只读取中继的 `/health`，使用 `X-ZT-Probe: admission` 请求准入状态。可选的 `X-ZT-Relay-Key` 只用于该请求。探测不携带金库 ID、同步令牌或数据，服务端不创建金库、目录或令牌。未携带探测头的健康请求保持 v4.1 行为。旧版响应缺少 `admission` 字段时，界面会明确显示准入未验证。TLS 由系统信任链验证，界面只对构建时配置的默认主机标注有效期内的 SPKI 固定配置。
+
 ## 本地配置注入（中继域名与 SPKI 证书固定）
 
 仓库默认使用占位域名 `relay.example.com` 且不包含私人基础设施信息。请参考根目录 [`local.properties.example`](local.properties.example) 在本地 `local.properties`（已被 `.gitignore` 忽略）中配置自己的中继节点：

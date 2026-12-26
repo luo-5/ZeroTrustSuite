@@ -29,7 +29,8 @@ internal object RelayHttpTransport {
         syncKeyChars: CharArray?,
         relayAdmissionKey: CharArray?,
         timeoutMs: Int,
-        maxResponseBytes: Int = RelayEndpointValidator.MAX_RESPONSE_BYTES
+        maxResponseBytes: Int = RelayEndpointValidator.MAX_RESPONSE_BYTES,
+        admissionProbe: Boolean = false
     ): HttpResponse {
         RelayEndpointValidator.validateHeaderValue("User-Agent", userAgent)
         var conn: HttpURLConnection? = null
@@ -46,6 +47,11 @@ internal object RelayHttpTransport {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 setRequestProperty("User-Agent", userAgent)
+                if (admissionProbe) {
+                    require(keyCopy == null && bodyJson == null && method == "GET")
+                    useCaches = false
+                    setRequestProperty("X-ZT-Probe", "admission")
+                }
                 if (bodyJson != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")

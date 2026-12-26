@@ -71,6 +71,15 @@ object RelayApiClient {
         data class Failure(val error: Exception, val httpCode: Int? = null) : VersionPushOutcome()
     }
 
+    suspend fun probeEndpoint(
+        baseUrl: String,
+        namespace: SyncNamespace,
+        relayAdmissionKey: CharArray? = null,
+        timeoutMs: Int = 6000
+    ): RelayProbeResult = withContext(Dispatchers.IO) {
+        RelayHealthProbe.check(baseUrl, namespace, relayAdmissionKey, timeoutMs)
+    }
+
     fun getConfiguredServerUrl(context: Context, prefsName: String, defaultUrl: String): String {
         val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_CUSTOM_SERVER_URL, null)?.trim()

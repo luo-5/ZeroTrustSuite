@@ -264,9 +264,7 @@ fun NotesRootScreen(
                 }
             },
             onImportLocalBackup = { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
-            onSaveServerUrl = viewModel::saveServerUrl,
-            onResetDefaultServerUrl = viewModel::resetDefaultServerUrl,
-            onSaveRelayAdmissionKey = viewModel::saveRelayAdmissionKey,
+            relayProfiles = viewModel.syncCoordinator.relayProfiles,
             onSyncKeyChanged = viewModel::notifySyncKeyChanged
         )
 

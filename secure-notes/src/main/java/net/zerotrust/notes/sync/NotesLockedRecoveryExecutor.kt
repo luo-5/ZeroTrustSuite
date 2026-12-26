@@ -34,17 +34,18 @@ internal object NotesLockedRecoveryExecutor {
         repo: NotesVaultRepository,
         keyManager: NotesBackupKeyManager,
         versionedSync: VersionedBlindRelaySync<SyncManager.UnpackedVaultData>,
-        serverUrl: String,
+        relayProfiles: net.zerotrust.sync.RelayProfileStore,
         syncKeyChars: CharArray
     ): Result<List<SecureNote>> {
         val keyClone = syncKeyChars.clone()
-        val admissionChars = repo.preferences.getRelayAdmissionKeyChars()
+        var connection: net.zerotrust.sync.RelayConnection? = null
         return try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             val versionsRes = versionedSync.listRecentVersions(
-                serverBaseUrl = serverUrl,
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyClone,
                 limit = 5,
-                relayAdmissionKey = admissionChars
+                relayAdmissionKey = relay.admissionKey
             )
             val versions = when (versionsRes) {
                 is VersionedBlindRelaySync.VersionListResult.Success -> versionsRes.versions
@@ -59,12 +60,12 @@ internal object NotesLockedRecoveryExecutor {
             var recoveredNotes: List<SecureNote>? = null
             val remoteDeletedIds = mutableSetOf<String>()
             val pullOutcome = versionedSync.pullLatestOrHistoricalVersions(
-                serverBaseUrl = serverUrl,
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyClone,
                 selectedVersions = listOf(versions.first()),
                 allowHistoricalRestore = true,
                 updateWatermark = true,
-                relayAdmissionKey = admissionChars
+                relayAdmissionKey = relay.admissionKey
             ) { decrypted ->
                 recoveredNotes = decrypted.snapshot.notes
                 remoteDeletedIds.addAll(decrypted.snapshot.deletedIds)
@@ -94,7 +95,7 @@ internal object NotesLockedRecoveryExecutor {
         } finally {
             Arrays.fill(keyClone, '\u0000')
             Arrays.fill(syncKeyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
     }
 }

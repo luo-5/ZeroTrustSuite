@@ -110,7 +110,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             serverUrl = syncCoordinator.getServerUrl(),
             lastSyncTimeMs = prefs.getLastCloudSyncMs(),
             highWaterSeq = if (startLocked) 0L else syncCoordinator.getHighWaterSeq(),
-            hasRelayAdmissionKey = prefs.hasRelayAdmissionKey()
+            hasRelayAdmissionKey = syncCoordinator.hasRelayAdmissionKey()
         )
     }
 
@@ -392,8 +392,5 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun submitImportPassphrase(rawEnvelopeText: String, passphraseChars: CharArray) =
         syncDelegate.submitImportPassphrase(rawEnvelopeText, passphraseChars)
     fun undoLastSync() = syncDelegate.undoLastSync()
-    fun saveServerUrl(url: String) = syncDelegate.saveServerUrl(url)
-    fun resetDefaultServerUrl() = syncDelegate.resetDefaultServerUrl()
-    fun saveRelayAdmissionKey(chars: CharArray?) = syncDelegate.saveRelayAdmissionKey(chars)
     fun notifySyncKeyChanged() = syncDelegate.notifySyncKeyChanged()
 }

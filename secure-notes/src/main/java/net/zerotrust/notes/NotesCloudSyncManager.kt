@@ -13,7 +13,7 @@ import net.zerotrust.sync.VersionedBlindRelaySync
 object NotesCloudSyncManager {
     val DEFAULT_SERVER_URL: String = SyncNamespace.SECURE_NOTES.defaultBaseUrl
 
-    fun getServerUrl(context: Context): String {
+    fun legacyServerUrl(context: Context): String {
         return RelayApiClient.getConfiguredServerUrl(
             context = context,
             prefsName = NotesBackupKeyManager.PREFS_NAME,
@@ -21,22 +21,8 @@ object NotesCloudSyncManager {
         )
     }
 
-    fun setServerUrl(context: Context, customUrl: String): Result<String> {
-        return RelayApiClient.setConfiguredServerUrl(
-            context = context,
-            prefsName = NotesBackupKeyManager.PREFS_NAME,
-            newUrl = customUrl,
-            defaultUrl = DEFAULT_SERVER_URL
-        )
-    }
-
-    fun resetServerUrl(context: Context): String {
-        setServerUrl(context, "")
-        return DEFAULT_SERVER_URL
-    }
-
     fun createRollbackStore(context: Context): RollbackStateStore =
-        RollbackStateStore.createForRelay(context, SyncNamespace.SECURE_NOTES, getServerUrl(context))
+        RollbackStateStore.createForRelay(context, SyncNamespace.SECURE_NOTES, legacyServerUrl(context))
 
     fun createVersionedSync(
         rollbackStore: RollbackStateStore

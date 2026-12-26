@@ -304,9 +304,7 @@ fun AuthenticatorScreen(
                 }
             },
             onImportLocalBackup = { importBackupLauncher.launch(arrayOf("*/*")) },
-            onSaveServerUrl = viewModel::saveServerUrl,
-            onResetDefaultServerUrl = viewModel::resetDefaultServerUrl,
-            onSaveRelayAdmissionKey = viewModel::saveRelayAdmissionKey,
+            relayProfiles = viewModel.syncCoordinator.relayProfiles,
             onSyncKeyChanged = viewModel::notifySyncKeyChanged
         )
 

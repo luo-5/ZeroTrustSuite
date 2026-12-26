@@ -1078,10 +1078,24 @@ class BlindRelayHandler(http.server.BaseHTTPRequestHandler):
                 version_id = subpath[len("/v2/notes/versions/"):]
                 self._handle_get_version(version_id, prefix="notes")
             elif path in ("/health", "/api/sync/health", "/api/sync/notes/health"):
+                # Opt-in only. Never resolve a vault, initialize a token or touch storage here.
+                probe = {}
+                if self.headers.get("X-ZT-Probe") == "admission":
+                    admission = "not_required"
+                    if RELAY_ADMISSION_KEY:
+                        admission = "required"
+                        if self.headers.get("X-ZT-Relay-Key"):
+                            err = self._check_admission_key()
+                            if err is not None:
+                                self._send_error_tuple(err)
+                                return
+                            admission = "accepted"
+                    probe["admission"] = admission
                 self._send_response(
                     200,
                     {
                         "status": "healthy",
+                        **probe,
                         "service": "ZeroTrust Blind Storage Relay",
                         "version": 4,
                         "e2ee_security": "Zero-Knowledge Scoped Versioned Authenticated Ciphertext",

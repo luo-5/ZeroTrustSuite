@@ -78,7 +78,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
             serverUrl = syncCoordinator.getServerUrl(),
             lastSyncTimeMs = prefs.getLastCloudSyncMs(),
             highWaterSeq = if (startLocked) 0L else syncCoordinator.getHighWaterSeq(),
-            hasRelayAdmissionKey = prefs.hasRelayAdmissionKey()
+            hasRelayAdmissionKey = syncCoordinator.hasRelayAdmissionKey()
         )
     }
 
@@ -400,8 +400,5 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         syncDelegate.applyResolvedMergePlan(toAdd, toUpdate, toRestore)
     fun cancelConflictResolution() = _uiState.update { it.copy(pendingMergeSession = null, route = AuthRoute.Home) }
     fun undoLastSync() = syncDelegate.undoLastSync()
-    fun saveServerUrl(url: String) = syncDelegate.saveServerUrl(url)
-    fun resetDefaultServerUrl() = syncDelegate.resetDefaultServerUrl()
-    fun saveRelayAdmissionKey(chars: CharArray?) = syncDelegate.saveRelayAdmissionKey(chars)
     fun notifySyncKeyChanged() = syncDelegate.notifySyncKeyChanged()
 }

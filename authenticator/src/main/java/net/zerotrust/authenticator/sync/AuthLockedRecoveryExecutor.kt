@@ -34,17 +34,18 @@ internal object AuthLockedRecoveryExecutor {
         storage: AccountStorage,
         keyManager: BackupKeyManager,
         versionedSync: VersionedBlindRelaySync<EncryptedBackupManager.UnpackedBackup>,
-        serverUrl: String,
+        relayProfiles: net.zerotrust.sync.RelayProfileStore,
         syncKeyChars: CharArray
     ): Result<List<TotpAccount>> {
         val keyClone = syncKeyChars.clone()
-        val admissionChars = storage.securityPrefs.getRelayAdmissionKeyChars()
+        var connection: net.zerotrust.sync.RelayConnection? = null
         return try {
+            val relay = relayProfiles.activeConnection().also { connection = it }
             val versionsRes = versionedSync.listRecentVersions(
-                serverBaseUrl = serverUrl,
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyClone,
                 limit = 5,
-                relayAdmissionKey = admissionChars
+                relayAdmissionKey = relay.admissionKey
             )
             val versions = when (versionsRes) {
                 is VersionedBlindRelaySync.VersionListResult.Success -> versionsRes.versions
@@ -59,12 +60,12 @@ internal object AuthLockedRecoveryExecutor {
             var recoveredAccounts: List<TotpAccount>? = null
             val remoteTombstones = mutableSetOf<String>()
             val pullOutcome = versionedSync.pullLatestOrHistoricalVersions(
-                serverBaseUrl = serverUrl,
+                serverBaseUrl = relay.baseUrl,
                 syncKeyChars = keyClone,
                 selectedVersions = listOf(versions.first()),
                 allowHistoricalRestore = true,
                 updateWatermark = true,
-                relayAdmissionKey = admissionChars
+                relayAdmissionKey = relay.admissionKey
             ) { decrypted ->
                 recoveredAccounts = decrypted.snapshot.accounts
                 remoteTombstones.addAll(decrypted.snapshot.deletedTombstones)
@@ -95,7 +96,7 @@ internal object AuthLockedRecoveryExecutor {
         } finally {
             Arrays.fill(keyClone, '\u0000')
             Arrays.fill(syncKeyChars, '\u0000')
-            admissionChars?.let { Arrays.fill(it, '\u0000') }
+            connection?.close()
         }
     }
 }

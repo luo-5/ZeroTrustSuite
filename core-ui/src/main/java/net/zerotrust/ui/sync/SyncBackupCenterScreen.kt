@@ -71,9 +71,7 @@ fun SyncBackupCenterScreen(
     onOpenNfcWizard: () -> Unit,
     onExportLocalBackup: () -> Unit,
     onImportLocalBackup: () -> Unit,
-    onSaveServerUrl: (String) -> Result<String>,
-    onResetDefaultServerUrl: () -> String,
-    onSaveRelayAdmissionKey: (CharArray?) -> Unit,
+    relayProfiles: net.zerotrust.sync.RelayProfileStore,
     onSyncKeyChanged: () -> Unit
 ) {
     val colors = LocalZeroTrustColors.current
@@ -215,14 +213,9 @@ fun SyncBackupCenterScreen(
 
             SyncAdvancedSection(
                 syncKeyStore = syncKeyStore,
-                serverUrl = summary.serverUrl,
-                defaultServerUrl = summary.defaultServerUrl,
-                hasRelayAdmissionKey = summary.hasRelayAdmissionKey,
                 isBusy = summary.isSyncing,
                 onRequestReAuth = ::requireReAuth,
-                onSaveServerUrl = onSaveServerUrl,
-                onResetDefaultServerUrl = onResetDefaultServerUrl,
-                onSaveRelayAdmissionKey = onSaveRelayAdmissionKey,
+                relayProfiles = relayProfiles,
                 onSyncKeyChanged = onSyncKeyChanged
             )
         }
