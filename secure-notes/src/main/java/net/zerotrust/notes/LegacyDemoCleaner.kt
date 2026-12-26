@@ -6,6 +6,7 @@ package net.zerotrust.notes
 object LegacyDemoCleaner {
 
     fun isBuiltInDemoNote(note: SecureNote): Boolean {
+        if (note.attachments.isNotEmpty()) return false
         val t = note.title.trim()
         val c = note.content
         return (t == "待办事项清单" && note.checklistItems.any { it.text.contains("点按顶栏太阳图标") }) ||

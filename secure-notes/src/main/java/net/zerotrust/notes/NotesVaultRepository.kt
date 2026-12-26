@@ -200,11 +200,11 @@ class NotesVaultRepository internal constructor(
         }
     }
 
-    suspend fun saveNotes(notes: List<SecureNote>) = withContext(Dispatchers.IO) {
+    suspend fun saveNotes(notes: List<SecureNote>, deleted: Set<String>? = null) = withContext(Dispatchers.IO) {
         diskStore.ioMutex.withLock {
             if (diskStore.isVaultLocked) return@withLock
             if (diskStore.lastCorruptError != null && notes.isEmpty()) return@withLock
-            diskStore.commitListLocked(notes)
+            diskStore.commitListLocked(notes, deleted ?: preferences.getDeletedNoteIds())
         }
     }
 
@@ -216,7 +216,7 @@ class NotesVaultRepository internal constructor(
             val deleted = preferences.getDeletedNoteIds() + tombstones
             val clean = notes.filterNot { it.isEffectivelyBlank() || it.id in deleted }
             synchronized(diskStore.cacheLock) { diskStore.isVaultLocked = false }
-            if (!diskStore.persistVaultInternal(clean, strong = false, recovering = true)) {
+            if (!diskStore.persistVaultInternal(clean, strong = false, recovering = true, deleted = deleted)) {
                 lockVault()
                 error("恢复写入失败，已保留原金库")
             }

@@ -64,6 +64,7 @@ fun CloudVersionPickerScreen(
     maxVersionsLimit: Int,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    onCompare: ((RelayApiClient.RemoteVersionMeta, Boolean) -> Unit)? = null,
     onConfirmRestore: (selected: List<RelayApiClient.RemoteVersionMeta>, allowHistoricalRestore: Boolean) -> Unit
 ) {
     val colors = LocalZeroTrustColors.current
@@ -231,6 +232,15 @@ fun CloudVersionPickerScreen(
                     scrollable = false
                 )
             } else if (versions.isNotEmpty()) {
+                if (onCompare != null) {
+                    TextButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !isLoading && selectedCount == 1,
+                        onClick = { onCompare(chosenVersions.single(), includesHistorical) }
+                    ) {
+                        Text(if (selectedCount == 1) "对比差异" else "选择一个版本以对比差异")
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

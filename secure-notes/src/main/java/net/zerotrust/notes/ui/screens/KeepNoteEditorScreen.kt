@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -72,7 +73,9 @@ fun KeepNoteEditorScreen(
     isNewNote: Boolean,
     allLabels: List<String>,
     onAddCustomLabel: (String) -> List<String>,
-    onCommitChanges: (snapshot: SecureNote, hasUnsavedChanges: Boolean, closeEditor: Boolean) -> Unit,
+    privateAccess: Boolean,
+    checkImageBudget: suspend (SecureNote) -> Unit,
+    onCommitChanges: (SecureNote, Boolean, Boolean, (String?) -> Unit) -> Unit,
     onDirtyDraftChanged: (SecureNote?) -> Unit,
     onMoveToTrash: (SecureNote) -> Unit,
     onDuplicateNote: (SecureNote) -> Unit,
@@ -84,6 +87,7 @@ fun KeepNoteEditorScreen(
     val context = LocalContext.current
     val palette = currentKeepPalette()
     val editorState = remember(note.id) { NoteEditorState(note) }
+    var saveError by remember(note.id) { mutableStateOf<String?>(null) }
     var hasExited by remember(note.id) { mutableStateOf(false) }
     val bodyFocusRequester = remember { FocusRequester() }
 
@@ -110,7 +114,13 @@ fun KeepNoteEditorScreen(
         hasExited = true
         val dirty = editorState.hasUnsavedChanges
         val snap = editorState.buildSnapshot()
-        onCommitChanges(snap, dirty, true)
+        onCommitChanges(snap, dirty, true) { error ->
+            if (error != null) {
+                hasExited = false
+                saveError = error
+                Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     fun runExportProtected(actionIfLocked: () -> Unit) {
@@ -132,7 +142,8 @@ fun KeepNoteEditorScreen(
         editorState.isPinned,
         editorState.isArchived,
         editorState.isLocked,
-        editorState.tags
+        editorState.tags,
+        editorState.attachments
     ) {
         if (hasExited) return@LaunchedEffect
         val dirty = editorState.hasUnsavedChanges
@@ -145,9 +156,13 @@ fun KeepNoteEditorScreen(
         delay(450L)
         if (!hasExited && editorState.hasUnsavedChanges) {
             val fresh = editorState.buildSnapshot()
-            onCommitChanges(fresh, true, false)
-            editorState.markSaved(fresh)
-            onDirtyDraftChanged(null)
+            onCommitChanges(fresh, true, false) { error ->
+                saveError = error
+                if (error == null) {
+                    editorState.markSaved(fresh)
+                    if (!editorState.hasUnsavedChanges) onDirtyDraftChanged(null)
+                }
+            }
         }
     }
 
@@ -231,6 +246,12 @@ fun KeepNoteEditorScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 6.dp)
         ) {
+            saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (!editorState.isLocked || privateAccess) {
+                net.zerotrust.notes.ui.editor.EditorAttachments(editorState, checkImageBudget) { id ->
+                    onRequestPrivacyReAuth(ReAuthAction.PERMANENT_DELETE) { editorState.removeImage(id) }
+                }
+            }
             if (editorState.isPreviewMode) {
                 if (editorState.title.isNotBlank()) {
                     Text(

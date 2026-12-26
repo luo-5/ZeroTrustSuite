@@ -32,6 +32,9 @@ object NotePrivacyPolicy {
     fun isNoteLockedHidden(note: SecureNote, sessionUnlockedIds: Set<String>): Boolean =
         note.isLocked && note.id !in sessionUnlockedIds
 
+    fun visibleAttachments(note: SecureNote, sessionUnlockedIds: Set<String>): List<NoteAttachment> =
+        if (isNoteLockedHidden(note, sessionUnlockedIds)) emptyList() else note.attachments
+
     fun displayTitleForListOrPreview(
         note: SecureNote,
         sessionUnlockedIds: Set<String>,

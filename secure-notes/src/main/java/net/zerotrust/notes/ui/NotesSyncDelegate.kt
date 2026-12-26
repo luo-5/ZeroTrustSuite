@@ -21,7 +21,8 @@ internal class NotesSyncDelegate(
     private val sessionGuard: NotesSessionGuard
 ) {
     private val operation = SyncOperation(scope) {
-        val message = "操作未完成，请检查金库、密钥和本地存储后重试"
+        val message = repo.getLastVaultError()?.takeIf { it == net.zerotrust.notes.NotesVaultEncoding.LIMIT_MESSAGE }
+            ?: "操作未完成，请检查金库、密钥和本地存储后重试"
         uiState.update { it.withSyncBusy(false, message, isError = true).copy(snackbarMessage = message) }
     }
 
@@ -31,7 +32,7 @@ internal class NotesSyncDelegate(
         cancelPending()
         uiState.update {
             withSnapshotMeta(it.withSyncBusy(false, null).copy(
-                remoteVersions = emptyList(), totalVersionsOnServer = 0,
+                remoteVersions = emptyList(), totalVersionsOnServer = 0, versionPreview = null,
                 activeSheet = if (it.activeSheet is NotesSheet.DeletedNotesRecovery) NotesSheet.None else it.activeSheet
             ))
         }
@@ -85,16 +86,36 @@ internal class NotesSyncDelegate(
         }
     }
 
-    fun pullSelectedVersions(
-        selected: List<RelayApiClient.RemoteVersionMeta>,
-        allowHistoricalRestore: Boolean
-    ) {
+    fun compareVersion(version: RelayApiClient.RemoteVersionMeta, historical: Boolean) {
         if (uiState.value.isSyncing || repo.isLocked()) return
         val gen = sessionGuard.current()
         operation.launch {
-            uiState.update { it.withSyncBusy(true, "正在下载并串行解密所选版本...") }
+            uiState.update { it.withSyncBusy(true, "正在只读解密并对比版本...") }
+            val preview = syncCoordinator.compareVersion(version, historical, uiState.value.sessionUnlockedNoteIds)
+            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
+            uiState.update { state ->
+                when {
+                    state.route != NotesRoute.VersionPicker -> state.withSyncBusy(false, null)
+                    preview == null -> state.withSyncBusy(false, "无法验证此版本，请刷新后重试", true)
+                    else -> state.withSyncBusy(false, null).copy(versionPreview = preview)
+                }
+            }
+        }
+    }
+
+    fun pullSelectedVersions(
+        selected: List<RelayApiClient.RemoteVersionMeta>,
+        allowHistoricalRestore: Boolean,
+        reviewed: net.zerotrust.notes.sync.NotesVersionPreview? = null
+    ) {
+        if (uiState.value.isSyncing || repo.isLocked()) return
+        if (uiState.value.versionPreview !== reviewed) return
+        val gen = sessionGuard.current()
+        operation.launch {
+            uiState.update { it.withSyncBusy(true, "正在下载并串行解密所选版本...").copy(versionPreview = null) }
             val outcome = syncCoordinator.pullVersionsAndPlan(
                 selectedVersions = selected,
+                reviewed = reviewed,
                 allowHistoricalRestore = allowHistoricalRestore,
                 pushAfterAutoMerge = false,
                 sourceLabel = "云端历史版本",

@@ -165,6 +165,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openNoteInEditor(note: SecureNote) {
+        if (repo.isLocked() || net.zerotrust.notes.NotePrivacyPolicy.isNoteLockedHidden(note, uiState.value.sessionUnlockedNoteIds)) return
         activeDirtyDraft = null
         _uiState.update {
             it.copy(route = NotesRoute.Editor(initialNote = note, isNewNote = false), activeSheet = NotesSheet.None)
@@ -206,45 +207,40 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         snapshot: SecureNote,
         hasUnsavedChanges: Boolean,
         closeEditor: Boolean,
-        isNewNote: Boolean = false
+        isNewNote: Boolean = false,
+        onResult: (String?) -> Unit = {}
     ) {
         if (!hasUnsavedChanges) {
             if (closeEditor) {
                 activeDirtyDraft = null
                 _uiState.update { it.copy(route = NotesRoute.Board, activeSheet = NotesSheet.None) }
             }
+            onResult(null)
             return
-        }
-        if (closeEditor) {
-            activeDirtyDraft = null
-            _uiState.update { it.copy(route = NotesRoute.Board, activeSheet = NotesSheet.None) }
         }
         val gen = sessionGuard.current()
         viewModelScope.launch {
-            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
             val saved = repo.mutationMutex.withLock {
                 if (!sessionGuard.isActive(gen, repo::isLocked)) return@withLock null
-                val current = repo.loadNotes().toMutableList()
-                val idx = current.indexOfFirst { it.id == snapshot.id }
-                if (snapshot.isEffectivelyBlank()) {
-                    if (idx >= 0) {
-                        current.removeAt(idx)
-                        repo.saveNotes(current)
-                    }
-                    current to (if (isNewNote) "已丢弃空记事" else null)
-                } else {
-                    if (idx >= 0) current[idx] = snapshot else current.add(0, snapshot)
-                    repo.saveNotes(current)
-                    current to null
-                }
+                repo.writeEditorSnapshot(snapshot)
             } ?: return@launch
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
-            _uiState.update { state ->
-                state.copy(
-                    notes = saved.first,
-                    snackbarMessage = saved.second ?: state.snackbarMessage
-                )
+            if (saved.error != null) {
+                onResult(saved.error)
+                return@launch
             }
+            if (closeEditor) activeDirtyDraft = null
+            _uiState.update { state ->
+                val editor = state.route as? NotesRoute.Editor
+                val route = when {
+                    editor?.initialNote?.id != snapshot.id -> state.route
+                    closeEditor -> NotesRoute.Board
+                    else -> editor.copy(initialNote = snapshot)
+                }
+                val message = if (closeEditor && isNewNote && snapshot.isEffectivelyBlank()) "已丢弃空记事" else state.snackbarMessage
+                state.copy(notes = saved.notes, route = route, snackbarMessage = message)
+            }
+            onResult(null)
         }
     }
 
@@ -253,9 +249,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(route = NotesRoute.Board, activeSheet = NotesSheet.None) }
         mutateNotes("已移入回收站") { current ->
             val now = System.currentTimeMillis()
-            current.map { n ->
-                if (n.id == target.id) n.copy(isTrashed = true, trashedAt = now, isPinned = false, updatedAt = now) else n
-            }
+            val trashed = target.copy(isTrashed = true, trashedAt = now, isPinned = false, updatedAt = now)
+            if (target.isEffectivelyBlank()) current else listOf(trashed) + current.filterNot { it.id == target.id }
         }
     }
 
@@ -270,61 +265,40 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun mutateNotes(feedback: String? = null, transform: (List<SecureNote>) -> List<SecureNote>) {
-        val gen = sessionGuard.current()
-        viewModelScope.launch {
-            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
-            val updated = repo.mutationMutex.withLock {
-                if (!sessionGuard.isActive(gen, repo::isLocked)) return@withLock null
-                val current = repo.loadNotes()
-                val next = transform(current)
-                repo.saveNotes(next)
-                next
-            } ?: return@launch
-            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
-            _uiState.update {
-                it.copy(notes = updated, selectedNoteIds = emptySet(), snackbarMessage = feedback ?: it.snackbarMessage)
-            }
+        updateNotes(feedback) { current -> transform(current) to emptySet() }
+    }
+
+    fun permanentlyDeleteNotes(targetIds: Set<String>) = deleteFromTrash(targetIds)
+
+    fun emptyTrash() = deleteFromTrash(null)
+
+    private fun deleteFromTrash(ids: Set<String>?) {
+        updateNotes(if (ids == null) "回收站已清空" else "已彻底删除所选便签", dismiss = true) { current ->
+            val (removed, kept) = current.partition { it.isTrashed && (ids == null || it.id in ids) }
+            kept to removed.mapTo(mutableSetOf()) { it.id }
         }
     }
 
-    fun permanentlyDeleteNotes(targetIds: Set<String>) {
+    private fun updateNotes(
+        feedback: String?,
+        dismiss: Boolean = false,
+        transform: (List<SecureNote>) -> Pair<List<SecureNote>, Set<String>>
+    ) {
         val gen = sessionGuard.current()
         viewModelScope.launch {
-            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
             val updated = repo.mutationMutex.withLock {
                 if (!sessionGuard.isActive(gen, repo::isLocked)) return@withLock null
-                repo.mergeDeletedNoteIds(targetIds)
-                val next = repo.loadNotes().filterNot { it.id in targetIds }
-                repo.saveNotes(next)
-                next
+                val (next, removed) = transform(repo.loadNotes())
+                repo.writeNotes(next, removed)
             } ?: return@launch
             if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
             _uiState.update {
                 it.copy(
-                    notes = updated,
+                    notes = updated.notes,
                     selectedNoteIds = emptySet(),
-                    activeSheet = NotesSheet.None,
-                    snackbarMessage = "已彻底删除所选便签"
+                    activeSheet = if (dismiss) NotesSheet.None else it.activeSheet,
+                    snackbarMessage = updated.error ?: feedback ?: it.snackbarMessage
                 )
-            }
-        }
-    }
-
-    fun emptyTrash() {
-        val gen = sessionGuard.current()
-        viewModelScope.launch {
-            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
-            val updated = repo.mutationMutex.withLock {
-                if (!sessionGuard.isActive(gen, repo::isLocked)) return@withLock null
-                val current = repo.loadNotes()
-                repo.mergeDeletedNoteIds(current.filter { it.isTrashed }.map { it.id })
-                val next = current.filterNot { it.isTrashed }
-                repo.saveNotes(next)
-                next
-            } ?: return@launch
-            if (!sessionGuard.isActive(gen, repo::isLocked)) return@launch
-            _uiState.update {
-                it.copy(notes = updated, selectedNoteIds = emptySet(), activeSheet = NotesSheet.None, snackbarMessage = "回收站已清空")
             }
         }
     }
@@ -384,6 +358,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncNow() = syncDelegate.syncNow()
+    fun compareVersion(version: RelayApiClient.RemoteVersionMeta, historical: Boolean) =
+        syncDelegate.compareVersion(version, historical)
+    fun closePreview() = _uiState.update { it.copy(versionPreview = null) }
+    fun restorePreview(reviewed: net.zerotrust.notes.sync.NotesVersionPreview) =
+        syncDelegate.pullSelectedVersions(listOf(reviewed.version), reviewed.historical, reviewed)
+
     fun refreshRemoteVersions() = syncDelegate.refreshRemoteVersions()
     fun pullSelectedVersions(selected: List<RelayApiClient.RemoteVersionMeta>, allowHistoricalRestore: Boolean) =
         syncDelegate.pullSelectedVersions(selected, allowHistoricalRestore)

@@ -159,61 +159,40 @@ class NotesSyncCoordinator(
         }
     }
 
+    private val history = NotesHistory(repo, keyManager, relayProfiles, versionedSync)
+
+    suspend fun compareVersion(version: RelayApiClient.RemoteVersionMeta, historical: Boolean, unlocked: Set<String>) =
+        history.compare(version, historical, unlocked)
+
     suspend fun pullVersionsAndPlan(
         selectedVersions: List<RelayApiClient.RemoteVersionMeta>,
         allowHistoricalRestore: Boolean,
         pushAfterAutoMerge: Boolean = false,
+        reviewed: NotesVersionPreview? = null,
         sourceLabel: String = "云端历史版本",
         onProgress: (Int, Int, String) -> Unit = { _, _, _ -> }
     ): NotesSyncActionOutcome {
         if (selectedVersions.isEmpty()) return NotesSyncActionOutcome.Failure("未选择任何云端版本")
-        val keyChars = keyManager.getFixedKeyChars()
-        var connection: RelayConnection? = null
-        val snapshots = mutableListOf<NotesMergePlanner.VersionNotesSnapshot>()
-        val remoteDeletedIds = LinkedHashSet<String>()
-
-        val pullOutcome = try {
-            val relay = relayProfiles.activeConnection().also { connection = it }
-            versionedSync.pullLatestOrHistoricalVersions(
-                serverBaseUrl = relay.baseUrl,
-                syncKeyChars = keyChars,
-                selectedVersions = selectedVersions,
-                allowHistoricalRestore = allowHistoricalRestore,
-                updateWatermark = true,
-                relayAdmissionKey = relay.admissionKey,
-                onProgress = onProgress
-            ) { decrypted ->
-                val ts = if (decrypted.clientTime > 0L) decrypted.clientTime else decrypted.serverTime
-                snapshots.add(
-                    NotesMergePlanner.VersionNotesSnapshot(
-                        versionId = decrypted.versionId,
-                        versionTimestamp = ts,
-                        notes = decrypted.snapshot.notes
-                    )
-                )
-                remoteDeletedIds.addAll(decrypted.snapshot.deletedIds)
-            }
-        } finally {
-            Arrays.fill(keyChars, '\u0000')
-            connection?.close()
-        }
+        val batch = NotesHistoryBatch()
+        val pullOutcome = history.download(selectedVersions, allowHistoricalRestore, false, reviewed, batch, onProgress)
+        if (batch.exceeded) return NotesSyncActionOutcome.Failure(net.zerotrust.notes.NotesVaultEncoding.LIMIT_MESSAGE)
 
         if (pullOutcome.blockedVersions.isNotEmpty()) {
             return NotesSyncActionOutcome.Failure(pullOutcome.blockedVersions.first().second)
         }
-        if (snapshots.isEmpty()) {
+        if (batch.count == 0) {
             val err = pullOutcome.failedVersions.firstOrNull()?.second ?: "未能解密任何云端快照"
             return NotesSyncActionOutcome.Failure(err)
         }
 
         val notice = if (pullOutcome.failedVersions.isNotEmpty()) {
-            "有 ${pullOutcome.failedVersions.size} 个版本解密失败已跳过，已继续解析其余 ${snapshots.size} 个版本"
+            "有 ${pullOutcome.failedVersions.size} 个版本解密失败已跳过，已继续解析其余 ${batch.count} 个版本"
         } else null
 
-        val consolidated = NotesMergePlanner.consolidateVersionSnapshots(snapshots)
+        val consolidated = batch.notes()
         return commitRemoteMerge(
             remoteNotes = consolidated,
-            remoteDeletedIds = remoteDeletedIds,
+            remoteDeletedIds = batch.deleted,
             sourceLabel = sourceLabel,
             selectedVersionCount = selectedVersions.size,
             offerDeletedRecovery = !pushAfterAutoMerge,
@@ -295,7 +274,7 @@ class NotesSyncCoordinator(
                 baselineHashes = repo.getSyncBaselineHashes(),
                 preserveDeletedEdits = false
             )
-            repo.saveNotes(plan.mergedNotes)
+            repo.saveNotes(plan.mergedNotes, effectiveDeleted)
             check(!repo.isLocked() && repo.getLastVaultError() == null)
             repo.mergeDeletedNoteIds(effectiveDeleted)
             repo.removeDeletedNoteIds(restoreNoteIds)

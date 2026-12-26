@@ -69,9 +69,9 @@ internal class NotesVaultDiskStore(
         }
     }
 
-    fun commitListLocked(list: List<SecureNote>): List<SecureNote> {
+    fun commitListLocked(list: List<SecureNote>, deleted: Set<String>): List<SecureNote> {
         val clean = list.toList()
-        if (!persistVaultInternal(clean)) return synchronized(cacheLock) { cachedNotes.orEmpty() }
+        if (!persistVaultInternal(clean, deleted = deleted)) return synchronized(cacheLock) { cachedNotes.orEmpty() }
         synchronized(cacheLock) {
             if (isVaultLocked) return emptyList()
             cachedNotes = clean
@@ -286,14 +286,14 @@ internal class NotesVaultDiskStore(
     fun persistVaultInternal(
         notes: List<SecureNote>,
         strong: Boolean = preferences.isStrongBiometricEnabled(),
-        recovering: Boolean = false
+        recovering: Boolean = false,
+        deleted: Set<String> = preferences.getDeletedNoteIds()
     ): Boolean {
         if (isVaultLocked) return false
         if (!recovering && lastCorruptError != null && notes.isEmpty()) return false
         var plainBytes: ByteArray? = null
         try {
-            val jsonArray = JSONArray().apply { notes.forEach { put(it.toJson()) } }
-            plainBytes = jsonArray.toString().toByteArray(Charsets.UTF_8)
+            plainBytes = NotesVaultEncoding.encode(notes, deleted, local = true)
             val strongDek = synchronized(cacheLock) { sessionStrongDek }
             if (strong) {
                 if (strongDek == null || strongDek.isDestroyed) throw SecurityException("强认证会话已结束")
@@ -308,7 +308,7 @@ internal class NotesVaultDiskStore(
             publishVaultError()
             return true
         } catch (e: Exception) {
-            lastDiskWriteError = "笔记金库磁盘写入失败 (${e.message ?: e.javaClass.simpleName})"
+            lastDiskWriteError = if (e.message == NotesVaultEncoding.LIMIT_MESSAGE) e.message else "笔记金库磁盘写入失败 (${e.message ?: e.javaClass.simpleName})"
             publishVaultError()
             return false
         } finally {
@@ -320,7 +320,7 @@ internal class NotesVaultDiskStore(
         var plainBytes: ByteArray? = null
         return try {
             val current = synchronized(cacheLock) { cachedNotes } ?: loadFromDiskInternal()
-            plainBytes = SyncManager.serializeInnerVaultPayload(current, preferences.getDeletedNoteIds())
+            plainBytes = NotesVaultEncoding.encode(current, preferences.getDeletedNoteIds(), forUndo = true)
             if (preOpSnapshotStore != null) {
                 preOpSnapshotStore.saveSnapshot(plainBytes)
             } else {
@@ -349,7 +349,7 @@ internal class NotesVaultDiskStore(
                 }
                 plainBytes = bytes
                 val unpacked = SyncManager.parseInnerVaultPayload(bytes)
-                check(persistVaultInternal(unpacked.notes, recovering = true)) { "快照还原未写入磁盘" }
+                check(persistVaultInternal(unpacked.notes, recovering = true, deleted = unpacked.deletedIds)) { "快照还原未写入磁盘" }
                 preferences.savePreSyncDeletedIdsSnapshot(unpacked.deletedIds)
                 preferences.restorePreSyncDeletedIdsSnapshot()
                 synchronized(cacheLock) {

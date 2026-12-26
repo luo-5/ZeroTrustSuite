@@ -91,13 +91,8 @@ internal object NotesBackupImportProcessor {
             }
 
             val isSingleNoteImport = unpacked.deletedIds.isEmpty() && cleanRemote.size == 1
-            if (isSingleNoteImport) {
-                repo.removeDeletedNoteIds(listOf(cleanRemote.first().id))
-            } else {
-                repo.mergeDeletedNoteIds(unpacked.deletedIds + remoteDemos)
-            }
-
-            val allDeleted = repo.getDeletedNoteIds()
+            val allDeleted = if (isSingleNoteImport) repo.getDeletedNoteIds() - cleanRemote.first().id
+                else repo.getDeletedNoteIds() + unpacked.deletedIds + remoteDemos
             val plan = NotesMergePlanner.planMerge(
                 localNotes = latestLocal,
                 remoteNotes = cleanRemote,
@@ -105,7 +100,12 @@ internal object NotesBackupImportProcessor {
                 baselineHashes = repo.getSyncBaselineHashes(),
                 preserveDeletedEdits = false
             )
-            repo.saveNotes(plan.mergedNotes)
+            repo.saveNotes(plan.mergedNotes, allDeleted)
+            if (repo.isLocked() || repo.getLastVaultError() != null) {
+                return@withLock NotesImportOutcome.Failure(repo.getLastVaultError() ?: "导入未写入金库")
+            }
+            if (isSingleNoteImport) repo.removeDeletedNoteIds(listOf(cleanRemote.first().id))
+            else repo.mergeDeletedNoteIds(unpacked.deletedIds + remoteDemos)
             repo.saveSyncBaselineHashes(plan.mergedNotes)
 
             val msg = when {
@@ -156,7 +156,7 @@ internal object NotesBackupImportProcessor {
             baselineHashes = repo.getSyncBaselineHashes(),
             preserveDeletedEdits = !offerDeletedRecovery
         )
-        repo.saveNotes(plan.mergedNotes)
+        repo.saveNotes(plan.mergedNotes, allDeleted)
         check(!repo.isLocked() && repo.getLastVaultError() == null)
         repo.mergeDeletedNoteIds(effectiveRemoteDeleted)
         if (commitSyncMetaImmediately) {

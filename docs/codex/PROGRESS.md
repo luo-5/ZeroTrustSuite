@@ -13,11 +13,11 @@
   - [x] Target 3: Malformed Inputs, Parsers, Codecs & NFC Robustness
   - [x] Target 4: Relay Client & Server v4.1 Protocol Alignment
   - [x] Target 5: Privacy Side-Channel & Memory Hygiene Audit
-- [ ] **Phase 2 (P0 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
+- [x] **Phase 2 (P0 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
   - [x] Wave 1: Relay Node Health Probe & Multi-Node Profile Switching
   - [x] Wave 2: Mainstream 2FA Importer (Aegis / 2FAS / Ente / URI) & Compatible Exporter
   - [x] Wave 3: Authenticator Next-Code Preview, 30-Day Encrypted Trash & Lightweight Tag Filter
-  - [ ] Wave 4: Secure Notes Encrypted Image Attachments & Cloud Version Diff Preview
+  - [x] Wave 4: Secure Notes Encrypted Image Attachments & Cloud Version Diff Preview
 - [ ] **Phase 3 (P1 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
   - [ ] Wave 5: Standalone Offline Recovery CLI (`tools/zt_recovery_cli.py`) + Golden Vector Interop Tests
   - [ ] Wave 6: Printable Offline Emergency Kit (A4 PDF Generator)
@@ -66,4 +66,5 @@ Device verification remains open for Android Keystore invalidation and biometric
 | Phase 1 | `911e46f74600` | 190/190 | 19/19 | 416 | 0 | P1-01 to P1-21. Both R8 builds in placeholder relay mode. Hardware checks listed above. |
 | Wave 1 | `5c579f2a89eb` | 198/198 | 20/20 | 416 | 0 | Read-only health and admission probe, five encrypted profiles, legacy adoption and relay-scoped watermarks. Verify device TLS and credential prompts. |
 | Wave 2 | `f564b9678b55` | 206/206 | 20/20 | 416 | 0 | Offline import with snapshots and guarded URI export. Aegis and 2FAS interop also checked with independent synthetic files. Verify SAF and rotation on device. |
-| Wave 3 | This commit | 216/216 | 20/20 | 416 | 0 | Masked next code in the last five seconds, tag filtering, encrypted 30-day trash and undo. Tested permanent markers, rename and merge order. Check snackbar and tick suspension on device. |
+| Wave 3 | `ef74b321f143` | 216/216 | 20/20 | 416 | 0 | Masked next code in the last five seconds, tag filtering, encrypted 30-day trash and undo. Tested permanent markers, rename and merge order. Check snackbar and tick suspension on device. |
+| Wave 4 | This commit | 228/228 | 20/20 | 416 | 0 | In-vault images with bounded import and private previews. Read-only version diff, hash-bound reauthentication and snapshot-backed merge. Check image orientation, zoom, lock disposal and SAF on device. |

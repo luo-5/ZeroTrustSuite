@@ -277,6 +277,24 @@ class RelayApiClientTest {
             val metaV2 = metas[0]
             val metaV1 = metas[1]
 
+            // Read-only comparisons must not establish a watermark, even on the first pull.
+            val previewStore = RollbackStateStore(RollbackStateStore.InMemoryStorage())
+            val previewSync = VersionedBlindRelaySync(
+                namespace = SyncNamespace.SECURE_NOTES,
+                rollbackStore = previewStore,
+                decodeJsonSnapshot = { bytes -> bytes.decodeToString() }
+            )
+            val readOnly = previewSync.pullLatestOrHistoricalVersions(
+                serverBaseUrl = "$baseUrl/notes",
+                syncKeyChars = syncKey,
+                selectedVersions = listOf(metaV2),
+                allowHistoricalRestore = true,
+                updateWatermark = false,
+                relayAdmissionKey = relayKey
+            ) { assertEquals(p2.cipherSha256Hex, it.cipherHash) }
+            assertEquals(1, readOnly.processedCount)
+            assertEquals(0L, previewStore.getState(SyncNamespace.SECURE_NOTES, vaultId).highWaterSeq)
+
             // Pull older v1 without allowHistoricalRestore -> blocked!
             val collectedBlocked = mutableListOf<String>()
             val rollbackPull = sync.pullLatestOrHistoricalVersions(

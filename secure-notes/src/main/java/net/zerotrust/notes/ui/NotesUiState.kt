@@ -78,6 +78,7 @@ data class NotesUiState(
     val lastSyncTimeMs: Long = 0L,
     val highWaterSeq: Long = 0L,
     val hasRelayAdmissionKey: Boolean = false,
+    val versionPreview: net.zerotrust.notes.sync.NotesVersionPreview? = null,
     val remoteVersions: List<RelayApiClient.RemoteVersionMeta> = emptyList(),
     val totalVersionsOnServer: Int = 0,
     val maxVersionsLimit: Int = 300,
@@ -85,6 +86,7 @@ data class NotesUiState(
 ) {
     fun navigateTo(target: NotesRoute): NotesUiState = copy(
         route = target,
+        versionPreview = null,
         activeSheet = NotesSheet.None
     )
 
@@ -109,6 +111,7 @@ data class NotesUiState(
         syncStatusMessage = null,
         isSyncError = false,
         remoteVersions = emptyList(),
+        versionPreview = null,
         totalVersionsOnServer = 0,
         snackbarMessage = null,
         biometricKeyInvalidated = false,

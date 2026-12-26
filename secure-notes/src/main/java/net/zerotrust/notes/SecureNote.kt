@@ -55,8 +55,14 @@ data class SecureNote(
     val isArchived: Boolean = false,
     val isTrashed: Boolean = false,
     val isLocked: Boolean = false,
-    val trashedAt: Long = 0L
+    val trashedAt: Long = 0L,
+    val attachments: List<NoteAttachment> = emptyList()
 ) {
+    init {
+        require(attachments.size <= NoteAttachment.MAX_COUNT) { "每篇记事最多添加 4 张图片" }
+        require(attachments.distinctBy { it.id }.size == attachments.size) { "图片标识重复" }
+    }
+
     /**
      * 判断便签是否完全为空（标题、正文、清单均为空）
      */
@@ -64,7 +70,7 @@ data class SecureNote(
         val hasTitle = title.isNotBlank()
         val hasContent = content.isNotBlank()
         val hasChecklist = checklistItems.any { it.text.isNotBlank() }
-        return !hasTitle && !hasContent && !hasChecklist
+        return !hasTitle && !hasContent && !hasChecklist && attachments.isEmpty()
     }
 
     /**
@@ -99,6 +105,7 @@ data class SecureNote(
             put("isTrashed", isTrashed)
             put("isLocked", isLocked)
             put("trashedAt", trashedAt)
+            if (attachments.isNotEmpty()) put("attachments", NoteAttachment.serialize(attachments))
 
             val tagsArray = JSONArray()
             tags.forEach { tagsArray.put(it) }
@@ -188,7 +195,8 @@ data class SecureNote(
                 isArchived = json.optBoolean("isArchived", false),
                 isTrashed = isTrashedFlag,
                 isLocked = json.optBoolean("isLocked", false),
-                trashedAt = resolvedTrashedAt
+                trashedAt = resolvedTrashedAt,
+                attachments = NoteAttachment.parseList(json)
             )
         }
     }

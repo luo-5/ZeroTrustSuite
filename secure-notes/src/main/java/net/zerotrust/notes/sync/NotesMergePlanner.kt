@@ -78,7 +78,15 @@ object NotesMergePlanner {
         updateBool(note.isTrashed)
         updateBool(note.isLocked)
 
-        return md.digest().joinToString("") { "%02x".format(it) }
+        // Leave the exact historical digest untouched for notes without attachments.
+        if (note.attachments.isNotEmpty()) {
+            updateStr("attachments")
+            updateInt(note.attachments.size)
+            for (image in note.attachments) updateStr(image.sha256)
+        }
+        return net.zerotrust.crypto.SecureBytes.use(md.digest()) { bytes ->
+            bytes.joinToString("") { "%02x".format(it) }
+        }
     }
 
     /**
@@ -106,6 +114,7 @@ object NotesMergePlanner {
         if (a.isArchived != b.isArchived) return false
         if (a.isTrashed != b.isTrashed) return false
         if (a.isLocked != b.isLocked) return false
+        if (a.attachments.map { it.sha256 } != b.attachments.map { it.sha256 }) return false
         return true
     }
 

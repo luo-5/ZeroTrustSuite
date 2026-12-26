@@ -44,17 +44,7 @@ object SyncManager {
     fun serializeInnerVaultPayload(
         notes: List<SecureNote>,
         deletedIds: Set<String> = emptySet()
-    ): ByteArray {
-        val jsonArray = JSONArray()
-        notes.filter { !it.isEffectivelyBlank() && it.id !in deletedIds }
-            .forEach { jsonArray.put(it.toJson()) }
-        val deletedArray = JSONArray()
-        deletedIds.forEach { deletedArray.put(it) }
-        return JSONObject().apply {
-            put("notes", jsonArray)
-            put("deleted_ids", deletedArray)
-        }.toString().toByteArray(Charsets.UTF_8)
-    }
+    ): ByteArray = NotesVaultEncoding.encode(notes, deletedIds)
 
     fun parseInnerVaultPayload(plainBytes: ByteArray): UnpackedVaultData {
         val text = String(plainBytes, Charsets.UTF_8).trim()

@@ -319,4 +319,43 @@ class NotesVaultMigrationAndLockTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun attachmentSurvivesColdLoadAndUndoButOversizeWritePreservesOriginal() = runBlocking {
+        val dir = Files.createTempDirectory("notes-media").toFile()
+        try {
+            val backend = FakeVaultCipherBackend()
+            val prefs = NotesPreferences(InMemorySharedPreferences())
+            val repo = createRepo(dir, backend, prefs)
+            val image = SecureBytes.use(ByteArray(NoteAttachment.MAX_BYTES) { it.toByte() }) {
+                NoteAttachment.fromEncoded(it, 1280, 800)
+            }
+            val note = SecureNote(title = "", content = "", attachments = listOf(image))
+            repo.saveNotes(listOf(note))
+            assertEquals(listOf(note), repo.loadNotes())
+            repo.savePreOpSnapshot().getOrThrow()
+            val large = List(5) { idx ->
+                note.copy(id = "n$idx", attachments = List(4) { image.copy(id = "i$it") })
+            }
+            val file = File(dir, NotesVaultRepository.VAULT_FILE_NAME)
+            val initial = file.readBytes()
+            try {
+                repo.saveNotes(large)
+                assertEquals(NotesVaultEncoding.LIMIT_MESSAGE, repo.getLastVaultError())
+                assertEquals(listOf(note), repo.loadNotes())
+                assertTrue(initial.contentEquals(file.readBytes()))
+            } finally {
+                initial.fill(0)
+            }
+            repo.saveNotes(listOf(note.copy(title = "new")))
+            assertTrue(repo.getLastVaultError() == null)
+            repo.restorePreOpSnapshot().getOrThrow()
+            repo.lockVault()
+            assertTrue(repo.loadNotes().isEmpty())
+            assertEquals(listOf(note), createRepo(dir, backend, prefs).loadNotes())
+        } finally {
+            dir.deleteRecursively()
+        }
+        Unit
+    }
 }

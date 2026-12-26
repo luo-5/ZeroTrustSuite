@@ -118,7 +118,8 @@ fun KeepNoteCard(
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            if (note.title.isNotBlank() || note.isLocked || isSelected) {
+            val imageCount = if (isLockedHidden) 0 else note.attachments.size
+            if (note.title.isNotBlank() || note.isLocked || isSelected || imageCount > 0) {
                 val displayTitle = if (isLockedHidden) {
                     NotePrivacyPolicy.MASKED_LOCKED_NOTE_TITLE
                 } else {
@@ -142,6 +143,9 @@ fun KeepNoteCard(
                         modifier = Modifier.weight(1f)
                     )
 
+                    if (imageCount > 0) {
+                        Text("$imageCount 张图片", fontSize = 11.sp, color = palette.textMuted)
+                    }
                     if (isSelected) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,

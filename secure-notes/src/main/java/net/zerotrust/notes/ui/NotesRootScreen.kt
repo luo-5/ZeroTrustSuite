@@ -212,8 +212,10 @@ fun NotesRootScreen(
                     sessionUnlockedIds = uiState.sessionUnlockedNoteIds
                 )
             },
-            onCommitChanges = { snap, dirty, close ->
-                viewModel.commitEditorChanges(snap, dirty, close, route.isNewNote)
+            privateAccess = route.initialNote.id in uiState.sessionUnlockedNoteIds,
+            checkImageBudget = { viewModel.repo.checkImageBudget(it) },
+            onCommitChanges = { snap, dirty, close, result ->
+                viewModel.commitEditorChanges(snap, dirty, close, route.isNewNote, result)
             },
             onDirtyDraftChanged = viewModel::updateDirtyEditorDraft,
             onMoveToTrash = viewModel::moveToTrash,
@@ -268,7 +270,12 @@ fun NotesRootScreen(
             onSyncKeyChanged = viewModel::notifySyncKeyChanged
         )
 
-        NotesRoute.VersionPicker -> CloudVersionPickerScreen(
+        NotesRoute.VersionPicker -> uiState.versionPreview?.let { preview ->
+            net.zerotrust.notes.ui.screens.NotesVersionDiffScreen(preview, viewModel::closePreview) {
+                requireReAuth(ReAuthAction.RESTORE_VAULT) { viewModel.restorePreview(preview) }
+            }
+        } ?: CloudVersionPickerScreen(
+            onCompare = viewModel::compareVersion,
             isLoading = uiState.isSyncing,
             statusMessage = uiState.syncStatusMessage.orEmpty(),
             versions = uiState.remoteVersions,

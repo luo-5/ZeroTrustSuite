@@ -8,6 +8,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import net.zerotrust.notes.ChecklistItem
 import net.zerotrust.notes.SecureNote
+import net.zerotrust.notes.NoteAttachment
 import kotlin.collections.ArrayDeque
 
 data class EditorHistorySnapshot(
@@ -62,6 +63,18 @@ class NoteEditorState(
     var checklistItems by mutableStateOf(baselineNote.checklistItems)
         private set
 
+    var attachments by mutableStateOf(baselineNote.attachments)
+        private set
+
+    fun addImage(image: NoteAttachment) {
+        require(attachments.size < NoteAttachment.MAX_COUNT)
+        attachments = attachments + image
+    }
+
+    fun removeImage(id: String) {
+        attachments = attachments.filterNot { it.id == id }
+    }
+
     var isPreviewMode by mutableStateOf(false)
     var showCheckedItems by mutableStateOf(true)
     var showDetailedStats by mutableStateOf(false)
@@ -91,6 +104,7 @@ class NoteEditorState(
             isArchived != baselineNote.isArchived ||
             isLocked != baselineNote.isLocked ||
             tags != baselineNote.tags ||
+            attachments != baselineNote.attachments ||
             isChecklist != baselineNote.isChecklist ||
             checklistItems != baselineNote.checklistItems
 
@@ -307,6 +321,7 @@ class NoteEditorState(
             isArchived = isArchived,
             isLocked = isLocked,
             tags = tags,
+            attachments = attachments,
             isChecklist = isChecklist,
             checklistItems = checklistItems,
             updatedAt = if (dirty) nowMs else baselineNote.updatedAt
