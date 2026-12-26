@@ -36,6 +36,10 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
     private val _uiState = MutableStateFlow(buildInitialState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
+    val emergencyKit = net.zerotrust.ui.sync.EmergencyKitExport(
+        application.contentResolver, viewModelScope, syncCoordinator.getSyncKeyStore(), syncCoordinator.relayProfiles
+    ) { !storage.isLocked() && !uiState.value.isLocked && uiState.value.route == AuthRoute.SyncCenter }
+
     private val syncDelegate = AuthViewModelSyncDelegate(
         scope = viewModelScope,
         storage = storage,
@@ -158,6 +162,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         sessionGuard.invalidateOnLock()
         syncDelegate.cancelPending()
         files.clear()
+        emergencyKit.clear()
         storage.lockVault()
         net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
         _uiState.update { it.locked() }
@@ -172,6 +177,7 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         sessionGuard.invalidateOnLock()
         syncDelegate.cancelPending()
         files.clear()
+        emergencyKit.clear()
         storage.lockVault()
         net.zerotrust.crypto.SecureClipboard.clearOnLock(getApplication())
         _uiState.update {
@@ -379,5 +385,8 @@ class AuthenticatorViewModel(application: Application) : AndroidViewModel(applic
         syncDelegate.applyResolvedMergePlan(toAdd, toUpdate, toRestore)
     fun cancelConflictResolution() = _uiState.update { it.copy(pendingMergeSession = null, route = AuthRoute.Home) }
     fun undoLastSync() = syncDelegate.undoLastSync()
-    fun notifySyncKeyChanged() = syncDelegate.notifySyncKeyChanged()
+    fun notifySyncKeyChanged() {
+        emergencyKit.clear()
+        syncDelegate.notifySyncKeyChanged()
+    }
 }

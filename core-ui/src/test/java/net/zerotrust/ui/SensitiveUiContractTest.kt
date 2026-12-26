@@ -79,4 +79,20 @@ class SensitiveUiContractTest {
         assertTrue("ReAuthAction.RESTORE_VAULT" in source("ZeroTrustLockScreen.kt"))
         assertTrue("ReAuthAction.RESTORE_VAULT, onImportLocalBackup" in source("SyncBackupCenterScreen.kt"))
     }
+
+    @Test
+    fun emergencyKitIsSharedReauthenticatedAndRevokedByEachOwner() {
+        fun source(name: String) = files.single { it.name == name }.readText()
+        val action = source("EmergencyKitAction.kt")
+        assertTrue("requireReAuth(ReAuthAction.EXPORT_EMERGENCY_KIT)" in action)
+        assertTrue("CreateDocument(\"application/pdf\")" in action)
+        assertTrue("HardenSensitiveWindow()" in action)
+        assertTrue("include by remember { mutableStateOf(false)" in action)
+        assertTrue("EmergencyKitAction(emergencyKit" in source("SyncBackupCenterScreen.kt"))
+        for (app in listOf("NotesViewModel.kt", "AuthenticatorViewModel.kt")) {
+            val owner = source(app)
+            assertTrue("emergencyKit.clear()" in owner)
+            assertTrue("override fun onCleared()" in owner)
+        }
+    }
 }

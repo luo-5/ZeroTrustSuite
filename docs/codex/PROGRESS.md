@@ -20,7 +20,7 @@
   - [x] Wave 4: Secure Notes Encrypted Image Attachments & Cloud Version Diff Preview
 - [ ] **Phase 3 (P1 Features — `docs/codex/FEATURE_SPEC_v3.1.md`)**
   - [x] Wave 5: Standalone Offline Recovery CLI (`tools/zt_recovery_cli.py`) + Golden Vector Interop Tests
-  - [ ] Wave 6: Printable Offline Emergency Kit (A4 PDF Generator)
+  - [x] Wave 6: Printable Offline Emergency Kit (A4 PDF Generator)
   - [ ] Wave 7: Silent Auto-Sync (Unlocked-Session Debounced) & Unsynced Status Badge
   - [ ] Wave 8: Self-Hosted Server Deployment Kit, Self-Destructing Notes & `v3.1.0` Version Bump
 
@@ -68,4 +68,5 @@ Device verification remains open for Android Keystore invalidation and biometric
 | Wave 2 | `f564b9678b55` | 206/206 | 20/20 | 416 | 0 | Offline import with snapshots and guarded URI export. Aegis and 2FAS interop also checked with independent synthetic files. Verify SAF and rotation on device. |
 | Wave 3 | `ef74b321f143` | 216/216 | 20/20 | 416 | 0 | Masked next code in the last five seconds, tag filtering, encrypted 30-day trash and undo. Tested permanent markers, rename and merge order. Check snackbar and tick suspension on device. |
 | Wave 4 | `f4f4472fc7c8` | 228/228 | 20/20 | 416 | 0 | In-vault images with bounded import and private previews. Read-only version diff, hash-bound reauthentication and snapshot-backed merge. Check image orientation, zoom, lock disposal and SAF on device. |
-| Wave 5 | This commit | 228/228 | 20/20 + 21/21 | 416 | 0 | Standalone recovery CLI and CI. Exact Android fixtures, both relay namespaces on loopback, hidden terminal input, minimum and installed crypto packages verified on Linux. Check Windows and macOS terminal permissions manually. |
+| Wave 5 | `80a5798c325f` | 228/228 | 20/20 + 21/21 | 416 | 0 | Standalone recovery CLI and CI. Exact Android fixtures, both relay namespaces on loopback, hidden terminal input, minimum and installed crypto packages verified on Linux. Check Windows and macOS terminal permissions manually. |
+| Wave 6 | This commit | 236/236 | 20/20 + 21/21 | 416 | 0 | Gated SAF export of A4 recovery kits. Verified in-memory wipe on lock, output failure and completion. Read back 12 synthetic full-page QR renderings on JVM. Check Android PDF, paper scans and rotation on device. |

@@ -267,6 +267,7 @@ fun NotesRootScreen(
             },
             onImportLocalBackup = { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
             relayProfiles = viewModel.syncCoordinator.relayProfiles,
+            emergencyKit = viewModel.emergencyKit,
             onSyncKeyChanged = viewModel::notifySyncKeyChanged
         )
 

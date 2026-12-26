@@ -288,6 +288,7 @@ fun AuthenticatorScreen(
                 }
             },
             relayProfiles = viewModel.syncCoordinator.relayProfiles,
+            emergencyKit = viewModel.emergencyKit,
             onSyncKeyChanged = viewModel::notifySyncKeyChanged
         )
 

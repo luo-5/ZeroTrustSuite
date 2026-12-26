@@ -47,6 +47,7 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.material.icons.extended)
+    implementation(libs.zxing.core)
 
     implementation(libs.androidx.biometric)
     implementation(libs.kotlinx.coroutines.android)

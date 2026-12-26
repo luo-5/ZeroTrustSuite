@@ -37,6 +37,10 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(buildInitialState())
     val uiState: StateFlow<NotesUiState> = _uiState.asStateFlow()
 
+    val emergencyKit = net.zerotrust.ui.sync.EmergencyKitExport(
+        application.contentResolver, viewModelScope, syncCoordinator.getSyncKeyStore(), syncCoordinator.relayProfiles
+    ) { !repo.isLocked() && !uiState.value.isLocked && uiState.value.route == NotesRoute.SyncCenter }
+
     private val syncDelegate = NotesSyncDelegate(
         scope = viewModelScope,
         repo = repo,
@@ -72,9 +76,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun setPendingZtnoteExportTarget(note: SecureNote, passphraseChars: CharArray) =
         pendingExports.setZtnoteExportTarget(note, passphraseChars)
     fun consumePendingZtnoteExportTarget(): Pair<SecureNote, CharArray>? = pendingExports.consumeZtnoteExportTarget()
-    fun clearPendingExportStates() = pendingExports.clearAll()
+    fun clearPendingExportStates() {
+        emergencyKit.clear()
+        pendingExports.clearAll()
+    }
 
     override fun onCleared() {
+        emergencyKit.clear()
         pendingExports.clearAll()
         activeDirtyDraft = null
         sessionGuard.invalidateOnLock()
@@ -372,5 +380,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun submitImportPassphrase(rawEnvelopeText: String, passphraseChars: CharArray) =
         syncDelegate.submitImportPassphrase(rawEnvelopeText, passphraseChars)
     fun undoLastSync() = syncDelegate.undoLastSync()
-    fun notifySyncKeyChanged() = syncDelegate.notifySyncKeyChanged()
+    fun notifySyncKeyChanged() {
+        emergencyKit.clear()
+        syncDelegate.notifySyncKeyChanged()
+    }
 }

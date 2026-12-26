@@ -58,6 +58,10 @@ enum class ReAuthAction(
         promptTitle = "验证身份以重置损坏金库",
         promptSubtitle = "确认已完成故障排查并允许重置本地金库句柄"
     ),
+    EXPORT_EMERGENCY_KIT(
+        promptTitle = "验证身份以导出纸质应急恢复单",
+        promptSubtitle = "PDF 包含完整同步密钥，只应保存在可信的离线位置"
+    ),
     EXPORT_ENCRYPTED_BACKUP(
         promptTitle = "验证身份以导出加密备份",
         promptSubtitle = "导出金库备份或冷备数据前需完成二次身份核验"

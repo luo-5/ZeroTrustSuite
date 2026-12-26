@@ -61,6 +61,7 @@ fun SyncBackupCenterScreen(
     activity: FragmentActivity,
     summary: SyncStatusSummary,
     syncKeyStore: SyncKeyStore,
+    emergencyKit: EmergencyKitExport,
     hasPinFallback: Boolean = false,
     pinAttemptLimiter: PinAttemptLimiter? = null,
     onVerifyFallbackPin: (suspend (CharArray) -> Boolean)? = null,
@@ -211,6 +212,7 @@ fun SyncBackupCenterScreen(
                     }
                 }
                 additionalBackupActions()
+                EmergencyKitAction(emergencyKit, !summary.isSyncing, summary.hasRelayAdmissionKey, ::requireReAuth)
             }
 
             SyncAdvancedSection(
