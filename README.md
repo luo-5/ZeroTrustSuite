@@ -90,7 +90,7 @@ zt.relay.pinExpiration=2030-01-01
 
 ## 构建与测试
 
-准备 JDK 17、Android SDK 35 和 Python 3.10 或以上版本。恢复工具的依赖请安装到虚拟环境中。完整验收另含 [静态与防泄漏检查](.github/workflows/ci.yml)，交接记录见 [PROGRESS.md](docs/codex/PROGRESS.md)。
+准备 JDK 17、Android SDK 35 和 Python 3.10 或以上版本。恢复工具的依赖请安装到虚拟环境中。完整验收另含 [静态与防泄漏检查](.github/workflows/ci.yml)。
 
 ```sh
 ./gradlew testDebugUnitTest assembleRelease --no-daemon --console=plain

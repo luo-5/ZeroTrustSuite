@@ -1,6 +1,6 @@
 # ZeroTrustSuite — Agent & Contributor Engineering Guide
 
-This repository contains **ZeroTrustSuite** (baseline `v3.0.1`), a zero-knowledge end-to-end encrypted (E2EE) Android security suite with a blind storage sync relay. Any automated coding agent (Codex, Antigravity, etc.) or human contributor **must** follow all rules in this file.
+This repository contains **ZeroTrustSuite** (`v3.1.0`), a zero-knowledge end-to-end encrypted (E2EE) Android security suite with a blind storage sync relay. Any automated coding agent (Codex, Antigravity, etc.) or human contributor **must** follow all rules in this file.
 
 ## 1. Repository Architecture (5 Android Modules + Blind Relay)
 
@@ -11,9 +11,8 @@ This repository contains **ZeroTrustSuite** (baseline `v3.0.1`), a zero-knowledg
 | `:core-ui` | Unified Material 3 Expressive `ZeroTrustTheme` (4 palettes), `ZeroTrustLockScreen`, `ZeroTrustLockedRecoverySheet`, `BiometricReAuthGate`, `SecurityCenterScreen`, `SyncBackupCenterScreen`, `CloudVersionPickerScreen`, NFC 3-step wizard |
 | `:authenticator` | Minimalist Plan-A single-page TOTP/HOTP authenticator (`net.zerotrust.authenticator`): search, privacy mask, 3-item add sheet, Google migration import/export, `.ztbak`, NFC Shamir & Compact Vault backup, conflict resolver |
 | `:secure-notes` | Keep-style E2EE secure notes (`net.zerotrust.notes`): Markdown & checklist editor, tags/archive/trash, per-note privacy lock & side-channel isolation, `.ztbak` / `.ztnote` import/export, versioned blind sync |
-| `server/` | Python 3.10+ stdlib-only blind sync relay `tokyo_sync_relay.py` (v4.1) and integration test suite `test_tokyo_sync_relay.py` |
-| `tools/` (planned) | Offline cross-platform recovery CLI & tests (when implemented in Wave 5) |
-| `docs/codex/` | Temporary bug-hunt & v3.1 roadmap specifications (removable after completion) |
+| `server/` | Python 3.10+ stdlib-only blind sync relay `tokyo_sync_relay.py` (v4.1), self-hosting deployment templates (`server/deploy/`), and integration test suite (`test_tokyo_sync_relay.py`, `test_deploy.py`) |
+| `tools/` | Offline cross-platform recovery CLI (`zt_recovery_cli.py`) and golden-vector interoperability test suite (`test_zt_recovery_cli.py`) |
 
 ## 2. Non-Negotiable Hard Rules (CI & Security Gates)
 
@@ -48,8 +47,9 @@ Run all three gates before committing each wave:
 # 1. Android JVM unit tests + R8 Release build (placeholder relay mode)
 ./gradlew testDebugUnitTest assembleRelease --no-daemon --console=plain
 
-# 2. Blind relay server unit tests (and CLI tests once tools/ is added)
+# 2. Blind relay server & offline recovery CLI unit tests
 python3 -m unittest discover -s server -v
+python3 -m unittest discover -s tools -v
 
 # 3. Static & secret-leak gate (line limit <= 420, 0 UI emojis, forbidden files/patterns)
 python3 - <<'PY'
@@ -74,9 +74,8 @@ print("Static gate OK")
 PY
 ```
 
-## 4. Workflow & Git Hygiene for Multi-Wave Tasks
+## 4. Workflow & Git Hygiene
 
-- Work sequentially through `docs/codex/BUG_HUNT_CHECKLIST.md` first, then Waves 1–8 in `docs/codex/FEATURE_SPEC_v3.1.md`.
-- Update `docs/codex/PROGRESS.md` after every completed phase or wave with exact findings, test counts, max `.kt` line count, and commit SHA.
-- Make clean, atomic commits (one commit per bug-hunt batch or feature wave). Do not bump `versionCode` / `versionName` until all planned waves pass final verification (target `versionCode = 5`, `versionName = "3.1.0"` in the final wave).
+- Make clean, atomic commits with clear scopes and regression tests for every bug fix or behavior change.
+- Run all verification gates above before pushing or opening a pull request.
 - Never touch real production user servers or external endpoints; use localhost/in-memory mock servers in tests.
