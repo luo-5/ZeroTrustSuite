@@ -513,7 +513,18 @@ def run(args):
                 print("已保存明文 JSON")
 
 
+def _configure_utf8_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", "") or "").lower().replace("_", "-")
+        if encoding != "utf-8" and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, OSError, ValueError):
+                pass
+
+
 def main(argv=None):
+    _configure_utf8_stdio()
     args = build_parser().parse_args(argv)
     try:
         run(args)

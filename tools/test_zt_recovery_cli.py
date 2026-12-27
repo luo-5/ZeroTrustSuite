@@ -178,7 +178,8 @@ class TestRecoveryInterop(unittest.TestCase):
 
     def test_missing_dependencies_produce_a_short_install_hint(self):
         run = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "tools/zt_recovery_cli.py"),
-                              "decrypt-backup", "unused"], text=True, capture_output=True)
+                              "decrypt-backup", "unused"], text=True, encoding="utf-8",
+                             capture_output=True)
         self.assertEqual(1, run.returncode)
         self.assertIn("requirements.txt", run.stderr)
         self.assertNotIn("Traceback", run.stderr)
