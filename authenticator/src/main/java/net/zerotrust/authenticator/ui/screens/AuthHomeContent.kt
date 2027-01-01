@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import net.zerotrust.authenticator.AccountPolicy
 import net.zerotrust.authenticator.TotpAccount
 import net.zerotrust.authenticator.ui.AuthRoute
 import net.zerotrust.authenticator.ui.AuthSheet
@@ -108,6 +109,11 @@ fun AuthHomeContent(
     val listState = rememberLazyListState()
     var showHubMenu by remember { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
+    val activeCount = remember(uiState.accounts) { uiState.accounts.count { !it.isTrashed } }
+    val trashedCount = (uiState.accounts.size - activeCount).coerceAtLeast(0)
+    val countLabel = AccountPolicy.homeCountLabel(
+        activeCount, filteredAccounts.size, selectedTag != null || uiState.searchQuery.isNotBlank()
+    )
 
     LaunchedEffect(uiState.isSearchActive) {
         if (uiState.isSearchActive) {
@@ -141,23 +147,11 @@ fun AuthHomeContent(
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier.weight(1f),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                     if (uiState.searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "搜索服务商或账号...",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.textMuted
-                                        )
+                                        Text("搜索服务商或账号...", style = MaterialTheme.typography.bodyMedium, color = colors.textMuted)
                                     }
                                     BasicTextField(
                                         value = uiState.searchQuery,
@@ -165,28 +159,24 @@ fun AuthHomeContent(
                                         singleLine = true,
                                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
                                         cursorBrush = SolidColor(colors.primary),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(searchFocusRequester)
+                                        modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester)
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onSearchActiveChange(false) },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "关闭搜索",
-                                        tint = colors.textMuted,
-                                        modifier = Modifier.size(18.dp)
+                                if (uiState.searchQuery.isNotBlank()) {
+                                    Text(
+                                        text = "${filteredAccounts.size}/$activeCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.textMuted,
+                                        modifier = Modifier.padding(end = 4.dp)
                                     )
+                                }
+                                IconButton(onClick = { onSearchActiveChange(false) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "关闭搜索", tint = colors.textMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                     } else {
-                        Text(
-                            text = "身份验证器",
-                            style = MaterialTheme.typography.titleLarge,
+                        Column(
                             modifier = Modifier.combinedClickable(
                                 onClick = {},
                                 onLongClick = {
@@ -194,24 +184,24 @@ fun AuthHomeContent(
                                     onLockNow()
                                 }
                             )
-                        )
+                        ) {
+                            Text(text = "身份验证器", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                text = countLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.textMuted
+                            )
+                        }
                     }
                 },
                 actions = {
                     if (!uiState.isSearchActive) {
                         IconButton(onClick = { onSearchActiveChange(true) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "搜索"
-                            )
+                            Icon(Icons.Rounded.Search, contentDescription = "搜索")
                         }
                         IconButton(onClick = onTogglePrivacyMask) {
                             Icon(
-                                imageVector = if (uiState.isPrivacyMaskEnabled) {
-                                    Icons.Rounded.VisibilityOff
-                                } else {
-                                    Icons.Rounded.Visibility
-                                },
+                                imageVector = if (uiState.isPrivacyMaskEnabled) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 contentDescription = "防窥遮罩",
                                 tint = if (uiState.isPrivacyMaskEnabled) colors.primary else colors.textPrimary
                             )
@@ -287,7 +277,7 @@ fun AuthHomeContent(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("回收站") },
+                                    text = { Text(if (trashedCount > 0) "回收站 ($trashedCount)" else "回收站") },
                                     leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null) },
                                     onClick = {
                                         showHubMenu = false

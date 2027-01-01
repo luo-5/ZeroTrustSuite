@@ -230,4 +230,11 @@ class AccountTrashAndTagsTest {
         assertEquals(moved, store.loadAccounts())
         assertFalse(planner.needsUpload(store.loadAccounts(), moved))
     }
+
+    @Test
+    fun homeCountLabelShowsTotalOrFilteredCounts() {
+        assertEquals("共 0 个令牌", AccountPolicy.homeCountLabel(0, 0, false))
+        assertEquals("共 23 个令牌", AccountPolicy.homeCountLabel(23, 23, false))
+        assertEquals("显示 3 / 共 23 个令牌", AccountPolicy.homeCountLabel(23, 3, true))
+    }
 }

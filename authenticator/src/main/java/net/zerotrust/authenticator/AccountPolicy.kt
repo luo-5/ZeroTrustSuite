@@ -49,4 +49,7 @@ object AccountPolicy {
 
     fun sameMetadata(a: TotpAccount, b: TotpAccount): Boolean =
         a.tags == b.tags && a.isPinned == b.isPinned && a.isTrashed == b.isTrashed && a.trashedAt == b.trashedAt
+
+    fun homeCountLabel(activeCount: Int, visibleCount: Int, isFiltered: Boolean): String =
+        if (isFiltered) "显示 $visibleCount / 共 $activeCount 个令牌" else "共 $activeCount 个令牌"
 }
